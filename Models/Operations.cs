@@ -149,6 +149,10 @@ public class OperationResultDTO
     [JsonProperty("drawing")]
     public string? Drawing { get; set; }
 
+    /// <summary>The step the drawing is the state after, where `states` were handed out.</summary>
+    [JsonProperty("caption")]
+    public string? Caption { get; set; }
+
     [JsonProperty("notes")]
     public string? Notes { get; set; }
 

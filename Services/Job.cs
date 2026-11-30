@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using Autodesk.AutoCAD.Geometry;
 using Newtonsoft.Json.Linq;
 
 namespace autodraw_plugin.Services;
@@ -60,6 +61,14 @@ public static class Job
     public static string? At { get; set; }
 
     /// <summary>
+    /// How far the laid-in drawing was moved from where the server made it, to
+    /// sit after its history (Layout Stack, OperationGridService.Lay). Every
+    /// export moves it back by this, so the server only ever sees the drawing
+    /// where it made it. Zero when nothing was moved.
+    /// </summary>
+    public static Vector3d Shift { get; set; } = new Vector3d();
+
+    /// <summary>
     /// The run stopped for a person, which ADGO goes on with; null when none
     /// is. A free run's stop lives only here, since the server keeps nothing
     /// of a free run; a job's comes back from the server whenever it is laid in.
@@ -71,6 +80,16 @@ public static class Job
 
     /// <summary>The last run, with the answers it was given, for ADRUN Again.</summary>
     public static LastRun? Last { get; set; }
+
+    /// <summary>Whether ADRUN or ADGO is under way - the only time ADRUNSKIP means anything.</summary>
+    public static bool Running { get; set; }
+
+    /// <summary>
+    /// The items the run under way leaves out (ADRUNSKIP), numbered from 0 as
+    /// the server numbers them; null for none. Sent with every request of the
+    /// run as `skip_items`, so a stop keeps them for ADGO.
+    /// </summary>
+    public static List<int>? RunSkip { get; set; }
 
     public static void Open(int projectId, JobMode mode)
     {
@@ -85,6 +104,7 @@ public static class Job
         Mode = JobMode.None;
         CurrentArtifact = null;
         At = null;
+        Shift = new Vector3d();
         Items = new List<int>();
         // A free run waiting stays: it is not the job's.
         if (Paused?.ProjectId != null) Paused = null;
@@ -96,6 +116,7 @@ public static class Job
         if (ProjectId != projectId) return;
         CurrentArtifact = null;
         At = null;
+        Shift = new Vector3d();
         if (Mode == JobMode.Loaded) Mode = JobMode.Attached;
         if (Paused?.ProjectId == projectId) Paused = null;
     }

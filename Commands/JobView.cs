@@ -43,12 +43,14 @@ internal static class JobView
                 tr.Commit();
             }
             // Stacked or in a grid, the server sent the drawing where it was
-            // made and every state along its history, laid out beside it here
-            // on the layers each was drawn on.
-            if (OperationGridService.Shown)
-                OperationGridService.Lay(doc, drawn.States, PluginSettings.Current.Direction,
-                                         byItem: PluginSettings.Current.OperationsGrid,
-                                         current: drawn.ArtifactId);
+            // made and every state along its history, laid out here on the
+            // layers each was drawn on - stacked, from the first at the origin,
+            // the drawing moved on after them, and back again when it is sent.
+            Job.Shift = OperationGridService.Shown
+                ? OperationGridService.Lay(doc, drawn.States, PluginSettings.Current.Direction,
+                                           byItem: PluginSettings.Current.OperationsGrid,
+                                           current: drawn.ArtifactId)
+                : new Autodesk.AutoCAD.Geometry.Vector3d();
         }
         doc.Editor.Regen();
 

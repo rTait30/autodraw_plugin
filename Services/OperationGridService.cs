@@ -34,6 +34,11 @@ public static class OperationGridService
     // Pictures made as blocks before this, still to be recognised and cleared.
     private const string OldBlockPrefix = GridService.SnapshotPrefix + "OP";
 
+    // Every caption is this high, whatever the drawing's size: scaled to it, a
+    // job spread over 50 m by its seams had 1500 mm captions. The gaps between
+    // pictures still grow with the drawing.
+    private const double CaptionMm = 300.0;
+
     /// <summary>Whether a loaded job's history is drawn beside it, and so asked for.</summary>
     public static bool Shown => PluginSettings.Current.OperationsGrid
                                 || string.Equals(PluginSettings.Current.Layout, "Stack",
@@ -63,10 +68,12 @@ public static class OperationGridService
 
     /// <summary>
     /// Lay a loaded job's history out, replacing the pictures there were.
-    /// Nothing without states. The caller holds the document lock.
+    /// Nothing without states. Returns how far the live drawing was moved to
+    /// sit after them (zero in the grid, which leaves it where it was made).
+    /// The caller holds the document lock.
     /// </summary>
-    public static void Lay(Document doc, List<OperationStateDTO>? states, string direction,
-                           bool byItem, int? current)
+    public static Vector3d Lay(Document doc, List<OperationStateDTO>? states, string direction,
+                               bool byItem, int? current)
     {
         Database db = doc.Database;
         using (Transaction tr = db.TransactionManager.StartTransaction())
@@ -78,7 +85,7 @@ public static class OperationGridService
         // Only operations: a change made in CAD is kept in the history and the
         // log, but is no operation to show - the next one shows what came of it.
         states = states?.Where(state => state.Source == "operation" && state.Operation != null).ToList();
-        if (states == null || states.Count == 0) return;
+        if (states == null || states.Count == 0) return new Vector3d();
 
         // An operation is its rows by item, all but the last partial.
         var operations = new List<(string label, List<OperationStateDTO> rows)>();
@@ -92,19 +99,27 @@ public static class OperationGridService
         }
         if (waiting.Count > 0) operations.Add((Label(waiting[^1].Operation), waiting));
 
-        if (byItem) LayGrid(db, operations, direction);
-        else LayStack(db, operations, direction, current);
+        if (byItem)
+        {
+            LayGrid(db, operations, direction);
+            return new Vector3d();
+        }
+        return LayStack(db, operations, direction, current);
     }
 
     /// <summary>
-    /// One picture per operation - the whole drawing after it - in order, the
-    /// last ending next to the live drawing, which is the state after the
-    /// newest and is captioned as it.
+    /// One picture per operation - the whole drawing after it - in order from
+    /// the first, whose top-left is put at the origin, each after the one
+    /// before (to the right, tops level, or down, left edges level), and the
+    /// live drawing - the state after the newest, captioned as it - after the
+    /// last. So a state stays where it was put as operations are added after
+    /// it, and only the live drawing moves on. Returns how far it moved.
     /// </summary>
-    private static void LayStack(Database db, List<(string label, List<OperationStateDTO> rows)> operations,
-                                 string direction, int? current)
+    private static Vector3d LayStack(Database db, List<(string label, List<OperationStateDTO> rows)> operations,
+                                     string direction, int? current)
     {
         bool down = string.Equals(direction, "Down", StringComparison.OrdinalIgnoreCase);
+        List<ObjectId> liveIds = LiveIds(db);
         Extents3d? live = Live(db);
 
         // The newest is the drawing in hand already: captioned, not drawn twice.
@@ -123,38 +138,47 @@ public static class OperationGridService
             if (picture != null) pictures.Add((picture, label));
         }
 
-        var boxes = pictures.Select(p => p.picture.Box).ToList();
-        if (live.HasValue) boxes.Add(live.Value);
-        if (boxes.Count == 0) return;
-        double size = boxes.Max(Size);
-        double gap = Math.Max(size * 0.15, 1.0);
-        double text = Math.Max(size * 0.03, 1.0);
+        if (pictures.Count == 0 && !live.HasValue) return new Vector3d();
+        const double text = CaptionMm;
 
+        // The first's top-left to the origin; each after the last placed, by a
+        // gap of those two alone, so nothing placed moves for what comes after.
+        Vector3d Place(Extents3d? last, Extents3d box) => last is not Extents3d before
+            ? new Vector3d(-box.MinPoint.X, -box.MaxPoint.Y, 0)
+            : down ? new Vector3d(before.MinPoint.X - box.MinPoint.X,
+                                  before.MinPoint.Y - Gap(before, box) - text * 2 - box.MaxPoint.Y, 0)
+                   : new Vector3d(before.MaxPoint.X + Gap(before, box) - box.MinPoint.X,
+                                  before.MaxPoint.Y - box.MaxPoint.Y, 0);
+
+        Vector3d shift = new Vector3d();
         using (Transaction tr = db.TransactionManager.StartTransaction())
         {
             AutoDrawVisualizer.EnsureLayer(tr, db, AutoDrawVisualizer.CaptionLayer);
             BlockTableRecord ms = Modelspace(tr, db, OpenMode.ForWrite);
 
-            // From the live drawing back to the first: each clear of the one
-            // after it, one way only, as states kept by hand are.
-            Extents3d? next = live;
-            for (int i = pictures.Count - 1; i >= 0; i--)
-            {
-                Picture picture = pictures[i].picture;
-                Extents3d box = picture.Box;
-                Vector3d move = next is not Extents3d after
-                    ? new Vector3d(0, 0, 0)
-                    : down ? new Vector3d(0, after.MaxPoint.Y + gap + text * 2 - box.MinPoint.Y, 0)
-                           : new Vector3d(after.MinPoint.X - gap - box.MaxPoint.X, 0, 0);
-                Move(tr, picture, move);
-                next = picture.Box;
-            }
+            Extents3d? last = null;
             foreach (var (picture, label) in pictures)
+            {
+                Move(tr, picture, Place(last, picture.Box));
                 Caption(tr, ms, new Point3d(picture.Box.MinPoint.X, picture.Box.MaxPoint.Y + text, 0), label, text);
-            if (now != null && live.HasValue)
-                Caption(tr, ms, new Point3d(live.Value.MinPoint.X, live.Value.MaxPoint.Y + text, 0), now, text);
+                last = picture.Box;
+            }
+            if (live is Extents3d box)
+            {
+                shift = Place(last, box);
+                if (!shift.IsZeroLength())
+                {
+                    Matrix3d move = Matrix3d.Displacement(shift);
+                    foreach (ObjectId id in liveIds)
+                        ((Entity)tr.GetObject(id, OpenMode.ForWrite)).TransformBy(move);
+                }
+                if (now != null)
+                    Caption(tr, ms, new Point3d(box.MinPoint.X + shift.X, box.MaxPoint.Y + shift.Y + text, 0),
+                            now, text);
+            }
             tr.Commit();
         }
+        return shift;
     }
 
     /// <summary>
@@ -183,7 +207,7 @@ public static class OperationGridService
         double height = cells.Max(c => c.picture.Box.MaxPoint.Y - c.picture.Box.MinPoint.Y);
         double gap = Math.Max(Math.Max(width, height) * 0.15, 1.0);
         double cellW = width + gap, cellH = height + gap;
-        double text = Math.Max(Math.Min(cellW, cellH) * 0.04, 1.0);
+        const double text = CaptionMm;
 
         Extents3d? live = Live(db, cells.SelectMany(c => c.picture.Ids));
         double left = live.HasValue ? (down ? live.Value.MinPoint.X : live.Value.MaxPoint.X + gap) : 0.0;
@@ -223,11 +247,12 @@ public static class OperationGridService
     /// <summary>
     /// A free run stacked: what came back laid beside what was sent - to its
     /// right, or under it - and before it, in order, the drawing after each
-    /// step along the way (`states`), each captioned with its step. The caller
-    /// holds the document lock.
+    /// step along the way (`states`), each captioned with its step, and the
+    /// result with `caption`, the step it is the state after. The caller holds
+    /// the document lock.
     /// </summary>
     public static void LayBeside(Document doc, ObjectId[] sent, List<OperationStateDTO>? states,
-                                 List<ObjectId> result, string direction)
+                                 List<ObjectId> result, string direction, string? caption = null)
     {
         Database db = doc.Database;
         bool down = string.Equals(direction, "Down", StringComparison.OrdinalIgnoreCase);
@@ -246,33 +271,33 @@ public static class OperationGridService
 
             Extents3d? last = Union(tr, sent);
             Extents3d? mine = Union(tr, result);
-            var sizes = new[] { last, mine }.Where(box => box.HasValue).Select(box => box!.Value)
-                .Concat(pictures.Select(p => p.picture.Box)).ToList();
-            if (sizes.Count == 0) { tr.Commit(); return; }
-            double size = sizes.Max(Size);
-            double gap = Math.Max(size * 0.15, 1.0);
-            double text = Math.Max(size * 0.03, 1.0);
+            const double text = CaptionMm;
 
-            // Clear of the last thing placed, one way only.
+            // Clear of the last thing placed, one way only, by a gap of those
+            // two alone - so a large later state never spreads out earlier ones.
             Vector3d Beside(Extents3d box) => last is not Extents3d after
                 ? new Vector3d(0, 0, 0)
-                : down ? new Vector3d(0, after.MinPoint.Y - gap - text * 2 - box.MaxPoint.Y, 0)
-                       : new Vector3d(after.MaxPoint.X + gap - box.MinPoint.X, 0, 0);
+                : down ? new Vector3d(0, after.MinPoint.Y - Gap(after, box) - text * 2 - box.MaxPoint.Y, 0)
+                       : new Vector3d(after.MaxPoint.X + Gap(after, box) - box.MinPoint.X, 0, 0);
 
-            foreach (var (picture, caption) in pictures)
+            foreach (var (picture, said) in pictures)
             {
                 Move(tr, picture, Beside(picture.Box));
-                if (!string.IsNullOrEmpty(caption))
+                if (!string.IsNullOrEmpty(said))
                     Caption(tr, ms, new Point3d(picture.Box.MinPoint.X, picture.Box.MaxPoint.Y + text, 0),
-                            Label(caption), text);
+                            Label(said), text);
                 last = picture.Box;
             }
 
             if (mine.HasValue)
             {
-                Matrix3d shift = Matrix3d.Displacement(Beside(mine.Value));
+                Vector3d move = Beside(mine.Value);
+                Matrix3d shift = Matrix3d.Displacement(move);
                 foreach (ObjectId id in result)
                     ((Entity)tr.GetObject(id, OpenMode.ForWrite)).TransformBy(shift);
+                if (!string.IsNullOrEmpty(caption))
+                    Caption(tr, ms, new Point3d(mine.Value.MinPoint.X + move.X, mine.Value.MaxPoint.Y + move.Y + text, 0),
+                            Label(caption), text);
             }
             tr.Commit();
         }
@@ -371,6 +396,22 @@ public static class OperationGridService
     }
 
     /// <summary>The drawing in hand: everything in modelspace but the decoration and the pictures.</summary>
+    /// <summary>The drawing in hand's entities: everything in modelspace but the decoration and the pictures.</summary>
+    private static List<ObjectId> LiveIds(Database db)
+    {
+        var decoration = new HashSet<string>(AutoDrawVisualizer.DecorationLayers,
+                                             StringComparer.OrdinalIgnoreCase);
+        using (Transaction tr = db.TransactionManager.StartTransaction())
+        {
+            var ids = new List<ObjectId>();
+            foreach (ObjectId id in Modelspace(tr, db, OpenMode.ForRead))
+                if (tr.GetObject(id, OpenMode.ForRead) is Entity ent && !decoration.Contains(ent.Layer) && !IsPicture(ent))
+                    ids.Add(id);
+            tr.Commit();
+            return ids;
+        }
+    }
+
     private static Extents3d? Live(Database db, IEnumerable<ObjectId>? besides = null)
     {
         var decoration = new HashSet<string>(AutoDrawVisualizer.DecorationLayers,
@@ -396,6 +437,10 @@ public static class OperationGridService
 
     private static double Size(Extents3d box) =>
         Math.Max(box.MaxPoint.X - box.MinPoint.X, box.MaxPoint.Y - box.MinPoint.Y);
+
+    /// <summary>The gap between two pictures side by side: grown with the larger of the two only.</summary>
+    private static double Gap(Extents3d one, Extents3d other) =>
+        Math.Max(Math.Max(Size(one), Size(other)) * 0.15, 1.0);
 
     private static Extents3d? Grow(Extents3d? box, Extents3d? more)
     {

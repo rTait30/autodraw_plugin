@@ -38,10 +38,15 @@ public class RunCommands
         Document doc = Application.DocumentManager.MdiActiveDocument;
         Editor ed = doc.Editor;
         if (!Prompts.LoggedIn(ed)) return;
+        // Every item, unless ADRUNSKIP is typed during this run.
+        Job.Running = true;
+        Job.RunSkip = null;
         try
         {
             Prompts.Choice? chosen = Prompts.ChooseOperation(ed, await OperationService.Catalogue());
             if (chosen == null) { ed.WriteMessage("\nCancelled."); return; }
+            // Again repeats the answers, not what the last run left out.
+            chosen.Inputs.Remove("skip_items");
 
             // A new run: whatever was waiting is given up.
             Job.Paused = null;
@@ -54,14 +59,41 @@ public class RunCommands
         {
             ed.WriteMessage($"\nError: {ex.Message}");
         }
+        finally
+        {
+            Job.Running = false;
+        }
         JobView.Report(ed);
     }
 
     /// <summary>
-    /// Go on with the run that stopped for a person: the drawing as it is now -
-    /// the job's whole drawing, or what is selected for a free run - goes back,
-    /// and the recipe runs on from the step after the stop. Refused there, it
-    /// still waits at the same place, to be changed and gone on with again.
+    /// Leave some of the job's items out of the run under way: typed at any of
+    /// ADRUN's or ADGO's prompts as 'ADRUNSKIP, then the items' numbers - one,
+    /// or several with commas (2,4). The run passes over them, keeping what is
+    /// drawn of them as it is, and the others keep their numbers; going on with
+    /// ADGO still leaves them out. Uncommon, so never asked: every item is done
+    /// unless this is typed. Enter clears it.
+    /// </summary>
+    [CommandMethod("ADRUNSKIP", CommandFlags.Transparent)]
+    public void RunSkip()
+    {
+        Editor ed = Application.DocumentManager.MdiActiveDocument.Editor;
+        if (!Job.Running)
+        {
+            ed.WriteMessage("\nADRUNSKIP is for the run under way: type 'ADRUNSKIP at one of ADRUN's or ADGO's prompts.");
+            return;
+        }
+        Prompts.AskSkip(ed);
+    }
+
+    /// <summary>
+    /// Go on with the run that stopped for a person: the drawing as it is now
+    /// goes back, and the recipe runs on from the step after the stop. Each of
+    /// the job's items is selected first, with whatever was added to it while
+    /// stopped - nothing new is given to an item unless it is selected for it.
+    /// On a loaded job the rest of the drawing goes back beside them. Refused
+    /// there, it still waits at the same place, to be changed and gone on with
+    /// again.
     /// </summary>
     [CommandMethod("ADGO")]
     public async void Go()
@@ -78,6 +110,9 @@ public class RunCommands
         }
         // Going on is not a run of its own: ADRUN Again stays what ADRUN ran.
         LastRun? last = Job.Last;
+        // What the run left out goes on with its answers; ADRUNSKIP changes it.
+        Job.Running = true;
+        Job.RunSkip = null;
         try
         {
             if (paused.ProjectId.HasValue)
@@ -87,16 +122,24 @@ public class RunCommands
                     ed.WriteMessage($"\nThe run waiting is job {paused.ProjectId}'s: ADOPEN {paused.ProjectId} and Load it first.");
                     return;
                 }
-                await OnJob(doc, paused.ProjectId.Value, paused.Name, paused.Inputs, paused.Next);
+                await OnJob(doc, paused.ProjectId.Value, paused.Name, paused.Inputs, paused.Next,
+                            select: true);
             }
             else
             {
-                await Free(doc, paused.Name, paused.Inputs, paused.Next, paused.Facts);
+                // Items to select are a job's: with none attached, what is
+                // selected goes, as on any free run.
+                await Free(doc, paused.Name, paused.Inputs, paused.Next, paused.Facts,
+                           select: Job.AnswersFrom.HasValue);
             }
         }
         catch (Exception ex)
         {
             ed.WriteMessage($"\nError: {ex.Message}");
+        }
+        finally
+        {
+            Job.Running = false;
         }
         Job.Last = last;
         JobView.Report(ed);
@@ -104,13 +147,15 @@ public class RunCommands
 
     /// <summary>
     /// A free run: what is selected goes up, the result is laid in, and an
-    /// attached job is told in its log what ran.
+    /// attached job is told in its log what ran. With `select`, each of the
+    /// job's items is selected in turn instead, when the server asks.
     /// </summary>
-    private static async Task Free(Document doc, string name, JObject inputs, int start, JToken? facts)
+    private static async Task Free(Document doc, string name, JObject inputs, int start, JToken? facts,
+                                   bool select = false)
     {
         Editor ed = doc.Editor;
         Database db = doc.Database;
-        ObjectId[]? sent = Prompts.SelectToSend(ed, db);
+        ObjectId[]? sent = select ? Array.Empty<ObjectId>() : Prompts.SelectToSend(ed, db);
         if (sent == null) { ed.WriteMessage("\nCancelled."); return; }
 
         string path = Path.Combine(Path.GetTempPath(), $"autodraw_op_{Guid.NewGuid():N}.dxf");
@@ -123,10 +168,12 @@ public class RunCommands
                 OperationService.Export(db, sent.Length > 0 ? new ObjectIdCollection(sent)
                                                             : new ObjectIdCollection(), path);
             }
-            ed.WriteMessage(start > 1
-                ? $"\nSending {sent.Length} entities to {name} from step {start}..."
-                : $"\nSending {sent.Length} entities to {name}...");
-            OperationResultDTO? result = await SendAndLayIn(doc, name, sent, path, inputs, start, facts);
+            if (!select)
+                ed.WriteMessage(start > 1
+                    ? $"\nSending {sent.Length} entities to {name} from step {start}..."
+                    : $"\nSending {sent.Length} entities to {name}...");
+            OperationResultDTO? result = await SendAndLayIn(doc, name, sent, path, inputs, start, facts,
+                                                            select);
             if (result == null || !string.IsNullOrEmpty(result.Error)) return;
             Job.Last = new LastRun { Name = name, Inputs = (JObject)inputs.DeepClone(), Start = start };
 
@@ -136,7 +183,8 @@ public class RunCommands
                 string ran = result.Ran is { Count: > 1 } ? string.Join(", ", result.Ran) : name;
                 string said = string.IsNullOrWhiteSpace(result.Notes) ? "" : ": " + result.Notes;
                 RunLogDTO log = await OperationService.AddNote(
-                    Job.ProjectId.Value, $"[ADRUN] {ran} on {sent.Length} entities{said}", null);
+                    Job.ProjectId.Value, select ? $"[ADGO] {ran} on the items selected{said}"
+                                                : $"[ADRUN] {ran} on {sent.Length} entities{said}", null);
                 if (!string.IsNullOrEmpty(log.Error))
                     ed.WriteMessage($"\nNot written in the job's log: {log.Message ?? log.Error}");
             }
@@ -155,7 +203,7 @@ public class RunCommands
     /// </summary>
     private static async Task<OperationResultDTO?> SendAndLayIn(
         Document doc, string chosen, ObjectId[] sent, string path, JObject inputs, int start,
-        JToken? facts)
+        JToken? facts, bool select = false)
     {
         Editor ed = doc.Editor;
         Database db = doc.Database;
@@ -168,7 +216,7 @@ public class RunCommands
             // item is selected - or left out - and goes up as its own drawing.
             int floor = PieceGroupService.HighestObject(db);
             OperationResultDTO result = await OperationService.Run(chosen, path, inputs, floor,
-                                                                   null, start, facts);
+                                                                   null, start, facts, select);
             while (true)
             {
                 if (result.Error == "needs_input" && result.Inputs != null)
@@ -182,6 +230,19 @@ public class RunCommands
                     itemPaths = SelectEachItem(doc, result.Items, out ObjectId[] selected);
                     if (itemPaths == null) { ed.WriteMessage("\nCancelled."); return null; }
                     sent = selected;
+                }
+                else if (result.Error == "needs_drawing" && sent.Length == 0)
+                {
+                    // The step goes on over the whole job: the drawing to go
+                    // on with is selected once, not item by item.
+                    Prompts.SayStep(ed, result);
+                    ObjectId[]? whole = Prompts.SelectToSend(ed, db);
+                    if (whole == null || whole.Length == 0) { ed.WriteMessage("\nCancelled."); return null; }
+                    using (doc.LockDocument())
+                    {
+                        OperationService.Export(db, new ObjectIdCollection(whole), path);
+                    }
+                    sent = whole;
                 }
                 else break;
                 result = await OperationService.Run(chosen, path, inputs, floor, itemPaths, start, facts);
@@ -223,7 +284,7 @@ public class RunCommands
                 {
                     List<ObjectId> made = Prompts.AllOfModelspace(db).Where(id => !before.Contains(id)).ToList();
                     OperationGridService.LayBeside(doc, sent, result.States, made,
-                                                   PluginSettings.Current.Direction);
+                                                   PluginSettings.Current.Direction, result.Caption);
                 }
 
                 // Cloned in with new handles, so the pieces need their groups
@@ -269,6 +330,8 @@ public class RunCommands
         picked = Array.Empty<ObjectId>();
         foreach (SelectionItemDTO item in items)
         {
+            // Left out of the run (ADRUNSKIP) after the server listed them.
+            if (Job.RunSkip?.Contains(item.Item) == true) continue;
             PromptSelectionResult chosen = ed.GetSelection(new PromptSelectionOptions
             {
                 MessageForAdding = $"\nSelect {item.Label ?? $"item {item.Item + 1}"}, or Enter to leave it out: ",
@@ -304,13 +367,17 @@ public class RunCommands
     /// Run on the loaded job from step `start`: its whole drawing goes back,
     /// the job answers what it can and anything else is asked, and the job's
     /// new drawing replaces this one whole. What ran is kept on its history
-    /// even where the recipe stops part way, held then as `Job.Paused`.
+    /// even where the recipe stops part way, held then as `Job.Paused`. Where
+    /// the server asks (`needs_selection`, or always with `select`), each item
+    /// is selected and goes as its own drawing, the rest of the drawing beside.
     /// </summary>
-    private static async Task OnJob(Document doc, int projectId, string chosen, JObject inputs, int start)
+    private static async Task OnJob(Document doc, int projectId, string chosen, JObject inputs, int start,
+                                    bool select = false)
     {
         Editor ed = doc.Editor;
         Database db = doc.Database;
         string path = Path.Combine(Path.GetTempPath(), $"autodraw_op_{Guid.NewGuid():N}.dxf");
+        Dictionary<int, string>? itemPaths = null;
         try
         {
             ObjectId[] everything = Prompts.WithoutDecoration(db, Prompts.AllOfModelspace(db));
@@ -329,15 +396,37 @@ public class RunCommands
             // server keeps the empty drawing as a change made in CAD.
             string? sending = everything.Length > 0 || Job.CurrentArtifact.HasValue ? path : null;
             OperationResultDTO result = await OperationService.RunOnProject(
-                projectId, chosen, sending, inputs, Job.CurrentArtifact, start);
-            while (result.Error == "needs_input" && result.Inputs != null)
+                projectId, chosen, sending, inputs, Job.CurrentArtifact, start, null, select);
+            while (true)
             {
-                // The drawing is kept with the first call; answers go without it.
-                Job.CurrentArtifact = result.ArtifactId;
-                Prompts.SayStep(ed, result);
-                if (!Prompts.Ask(ed, result.Inputs, inputs)) { ed.WriteMessage("\nCancelled."); return; }
-                result = await OperationService.RunOnProject(
-                    projectId, chosen, null, inputs, Job.CurrentArtifact, start);
+                if (result.Error == "needs_input" && result.Inputs != null)
+                {
+                    // The drawing is kept with the first call; answers go without it.
+                    Job.CurrentArtifact = result.ArtifactId;
+                    Prompts.SayStep(ed, result);
+                    if (!Prompts.Ask(ed, result.Inputs, inputs)) { ed.WriteMessage("\nCancelled."); return; }
+                    result = await OperationService.RunOnProject(
+                        projectId, chosen, null, inputs, Job.CurrentArtifact, start);
+                }
+                else if (result.Error == "needs_selection" && result.Items != null && itemPaths == null)
+                {
+                    // Asked by an operation after the drawing was kept, it goes
+                    // again from there.
+                    if (result.ArtifactId.HasValue) Job.CurrentArtifact = result.ArtifactId;
+                    Prompts.SayStep(ed, result);
+                    itemPaths = SelectEachItem(doc, result.Items, out ObjectId[] selected);
+                    if (itemPaths == null) { ed.WriteMessage("\nCancelled."); return; }
+                    var picked = new HashSet<ObjectId>(selected);
+                    ObjectId[] rest = everything.Where(id => !picked.Contains(id)).ToArray();
+                    using (doc.LockDocument())
+                    {
+                        OperationService.Export(db, rest.Length > 0 ? new ObjectIdCollection(rest)
+                                                                    : new ObjectIdCollection(), path);
+                    }
+                    result = await OperationService.RunOnProject(
+                        projectId, chosen, path, inputs, Job.CurrentArtifact, start, itemPaths);
+                }
+                else break;
             }
 
             foreach (string line in result.Interpreted ?? new List<string>())
@@ -364,6 +453,10 @@ public class RunCommands
         finally
         {
             try { File.Delete(path); } catch (IOException) { }
+            foreach (string part in itemPaths?.Values ?? Enumerable.Empty<string>())
+            {
+                try { File.Delete(part); } catch (IOException) { }
+            }
         }
     }
 }

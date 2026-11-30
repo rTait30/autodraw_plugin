@@ -4,6 +4,7 @@ using System.Linq;
 using System.Net.Http;
 using System.Threading.Tasks;
 using Autodesk.AutoCAD.DatabaseServices;
+using Autodesk.AutoCAD.Geometry;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using autodraw_plugin.Models.Operations;
@@ -33,12 +34,15 @@ public static class OperationService
     /// Run an operation free on a drawing. With `itemPaths`, what was selected
     /// for each item goes as that item's own drawing (`drawing_&lt;item&gt;`)
     /// in place of `dxfPath`, which may then be null. `start` and `facts` go on
-    /// with a recipe from where it stopped for review (`Job.Paused`).
+    /// with a recipe from where it stopped for review (`Job.Paused`). `select`
+    /// has the server ask for each item to be selected (`needs_selection`)
+    /// before anything runs.
     /// </summary>
     public static async Task<OperationResultDTO> Run(string id, string? dxfPath, JObject inputs,
                                                      int objectFloor,
                                                      IDictionary<int, string>? itemPaths = null,
-                                                     int start = 1, JToken? facts = null)
+                                                     int start = 1, JToken? facts = null,
+                                                     bool select = false)
     {
         var fields = new Dictionary<string, string>
         {
@@ -49,13 +53,14 @@ public static class OperationService
             // Pieces come back numbered above every piece already in the
             // drawing, so none is grouped with one it is not part of.
             ["object_floor"] = objectFloor.ToString(),
-            ["inputs"] = inputs.ToString(Formatting.None),
+            ["inputs"] = WithSkip(inputs).ToString(Formatting.None),
             // Back where it was made: this side places everything, beside
             // what was sent when stacking (OperationGridService.LayBeside).
             ["layout"] = "replace",
             ["direction"] = PluginSettings.Current.Direction.ToLowerInvariant(),
         };
         if (Job.AnswersFrom.HasValue) fields["project_id"] = Job.AnswersFrom.Value.ToString();
+        if (select) fields["select"] = "1";
         if (start > 1) fields["start"] = start.ToString();
         if (facts != null && facts.Type != JTokenType.Null) fields["facts"] = facts.ToString(Formatting.None);
         // The states along the way, as deep as the designer asked to see them
@@ -94,6 +99,17 @@ public static class OperationService
         };
     }
 
+    /// <summary>
+    /// The answers, with the items the run leaves out (ADRUNSKIP) as
+    /// `skip_items`. Written into the answers themselves, which a stop keeps,
+    /// so ADGO goes on leaving them out.
+    /// </summary>
+    private static JObject WithSkip(JObject inputs)
+    {
+        if (Job.RunSkip != null) inputs["skip_items"] = new JArray(Job.RunSkip);
+        return inputs;
+    }
+
     /// <summary>Where a recipe stops for the designer: after every operation, or only at a review.</summary>
     private static string Pause => PluginSettings.Current.StepThrough ? "each" : "reviews";
 
@@ -128,20 +144,34 @@ public static class OperationService
     /// one is given. Refusals - a value to ask, a project moved on - come back
     /// readable rather than thrown. `start` goes on with a recipe from where it
     /// stopped (`Job.Paused`); unlike a free run no facts go with it, since the
-    /// server kept what ran.
+    /// server kept what ran. `select` has the server ask for each item to be
+    /// selected first (`needs_selection`); `itemPaths` is then what was selected
+    /// for each, beside the rest of the drawing in `dxfPath`.
     /// </summary>
     public static async Task<OperationResultDTO> RunOnProject(
-        int projectId, string id, string? dxfPath, JObject inputs, int? baseArtifact, int start = 1)
+        int projectId, string id, string? dxfPath, JObject inputs, int? baseArtifact, int start = 1,
+        IDictionary<int, string>? itemPaths = null, bool select = false)
     {
         var fields = LaidOut();
-        fields["inputs"] = inputs.ToString(Formatting.None);
+        fields["inputs"] = WithSkip(inputs).ToString(Formatting.None);
         fields["pause"] = Pause;
+        if (select) fields["select"] = "1";
         if (start > 1) fields["start"] = start.ToString();
         if (baseArtifact.HasValue) fields["base_artifact_id"] = baseArtifact.Value.ToString();
         string endpoint = $"/projects/{projectId}/operations/{Uri.EscapeDataString(id)}/runs";
-        HttpResponseMessage response = dxfPath == null
-            ? await ApiService.PostForm(endpoint, fields)
-            : await ApiService.PostDxf(endpoint, dxfPath, fields);
+        HttpResponseMessage response;
+        if (itemPaths != null)
+        {
+            var files = itemPaths.ToDictionary(pair => $"drawing_{pair.Key}", pair => pair.Value);
+            if (dxfPath != null) files["drawing"] = dxfPath;
+            response = await ApiService.PostDxfFiles(endpoint, files, fields);
+        }
+        else
+        {
+            response = dxfPath == null
+                ? await ApiService.PostForm(endpoint, fields)
+                : await ApiService.PostDxf(endpoint, dxfPath, fields);
+        }
         return await Read(response);
     }
 
@@ -298,7 +328,9 @@ public static class OperationService
 
     /// <summary>
     /// Write the given entities out to a DXF. The same as a submission's
-    /// export, but of a selection rather than the whole of modelspace.
+    /// export, but of a selection rather than the whole of modelspace. Moved
+    /// back by `Job.Shift` on the way, where the job's drawing was laid after
+    /// its history - the drawing on screen is left where it is.
     /// </summary>
     public static void Export(Database db, ObjectIdCollection ids, string path)
     {
@@ -314,6 +346,20 @@ public static class OperationService
                     tr.Commit();
                 }
                 db.WblockCloneObjects(ids, destOwner, new IdMapping(), DuplicateRecordCloning.Replace, false);
+
+                // A loaded job's drawing laid after its history was moved
+                // there; it goes back where the server made it.
+                if (!Job.Shift.IsZeroLength())
+                {
+                    Matrix3d back = Matrix3d.Displacement(-Job.Shift);
+                    using (Transaction tr = dest.TransactionManager.StartTransaction())
+                    {
+                        var ms = (BlockTableRecord)tr.GetObject(destOwner, OpenMode.ForRead);
+                        foreach (ObjectId id in ms)
+                            ((Entity)tr.GetObject(id, OpenMode.ForWrite)).TransformBy(back);
+                        tr.Commit();
+                    }
+                }
             }
             // R2000 or later, so groups survive - see PieceGroupService.
             dest.DxfOut(path, 16, DwgVersion.Current);
