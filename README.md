@@ -33,7 +33,7 @@ next, e.g. `Job 124 at draw_work_points@1. shadesail waits at step 3: ADGO to go
 | `ADLOGIN` / `ADLOGOUT` / `ADWHOAMI` | Log in and out. |
 | `ADOPEN` | Open a job by number - **Load** its drawing, **Attach** it to yours, or take its **Data** only. Enter closes it. |
 | `ADSTATUS` | Who you are, the job, what is waiting, the options in force. |
-| `ADRUN` | Run an operation or recipe: by number, by name, or several names separated by commas. **Again** (or Enter) repeats the last run with the same answers; **Part** runs a recipe from a chosen step, going on as ADGO does: with a job open you select each item where that step is item by item, otherwise the whole drawing goes. |
+| `ADRUN` | Run an operation or recipe: by number, by name, or several names separated by commas. **Again** (or Enter) repeats the last run with the same answers; **Part** runs a recipe from a chosen step and always asks what to select: each item where that step is item by item (Enter leaves one out), otherwise the drawing to go on with, once. Only what you select goes on. |
 | `ADGO` | Carry on with a recipe that stopped for you. With a job open you select each item in turn, with whatever you added to it (Enter leaves an item out of the rest of the run: every step after passes over it, and ADGO goes on leaving it out, so it is never nested) - or, where the next step works on the whole job (after `suggest_nest`), the drawing once - nothing new joins an item unless you select it for that item. ADRUN asks the same whenever something you drew belongs to no item. |
 | `ADBACK` / `ADFORWARD` | Step along a loaded job's history, an operation at a time. |
 | `ADNOTE` | Write a note in the job's log, for the job or one item. |

@@ -55,7 +55,7 @@ public class RunCommands
             bool part = chosen.Start > 1;
             if (Job.IsLoaded)
                 await OnJob(doc, Job.ProjectId!.Value, chosen.Name, chosen.Inputs, chosen.Start,
-                            select: part);
+                            select: part, ask: part);
             else
                 await Free(doc, chosen.Name, chosen.Inputs, chosen.Start, null,
                            select: part && Job.AnswersFrom.HasValue);
@@ -362,9 +362,11 @@ public class RunCommands
     /// even where the recipe stops part way, held then as `Job.Paused`. Where
     /// the server asks (`needs_selection`, or always with `select`), each item
     /// is selected and goes as its own drawing, the rest of the drawing beside.
+    /// With `ask` (ADRUN Part), nothing is sent until the server says what to
+    /// select: each item, or the drawing to go on with, which alone goes.
     /// </summary>
     private static async Task OnJob(Document doc, int projectId, string chosen, JObject inputs, int start,
-                                    bool select = false)
+                                    bool select = false, bool ask = false)
     {
         Editor ed = doc.Editor;
         Database db = doc.Database;
@@ -386,7 +388,8 @@ public class RunCommands
 
             // Nothing drawn and nothing to have drawn: nothing to send, or the
             // server keeps the empty drawing as a change made in CAD.
-            string? sending = everything.Length > 0 || Job.CurrentArtifact.HasValue ? path : null;
+            string? sending = !ask && (everything.Length > 0 || Job.CurrentArtifact.HasValue)
+                ? path : null;
             OperationResultDTO result = await OperationService.RunOnProject(
                 projectId, chosen, sending, inputs, Job.CurrentArtifact, start, null, select);
             while (true)
@@ -417,6 +420,21 @@ public class RunCommands
                     }
                     result = await OperationService.RunOnProject(
                         projectId, chosen, path, inputs, Job.CurrentArtifact, start, itemPaths);
+                }
+                else if (result.Error == "needs_drawing" && ask)
+                {
+                    // The step works on the whole job: the drawing to go on
+                    // with is selected once, and only that goes.
+                    Prompts.SayStep(ed, result);
+                    ObjectId[]? whole = Prompts.SelectToSend(ed, db);
+                    if (whole == null || whole.Length == 0) { ed.WriteMessage("\nCancelled."); return; }
+                    using (doc.LockDocument())
+                    {
+                        OperationService.Export(db, new ObjectIdCollection(whole), path);
+                    }
+                    ask = false;
+                    result = await OperationService.RunOnProject(
+                        projectId, chosen, path, inputs, Job.CurrentArtifact, start, null, select);
                 }
                 else break;
             }
