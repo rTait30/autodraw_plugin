@@ -92,6 +92,84 @@ public class JobCommands
         JobView.Report(ed);
     }
 
+    /// <summary>
+    /// Start a job's operation work over: every run of it, with its drawings
+    /// and notes, deleted on the server, and the pictures of its states here.
+    /// For development, when a job is left where nothing can go on from it.
+    ///
+    /// The pictures have to go too: the server reuses the ids of deleted
+    /// drawings, and a picture is kept by id and trusted never to go stale.
+    /// The drawing itself is left as it is.
+    /// </summary>
+    [CommandMethod("ADRESET")]
+    public async void Reset()
+    {
+        Document doc = Application.DocumentManager.MdiActiveDocument;
+        Editor ed = doc.Editor;
+        Database db = doc.Database;
+        if (!Prompts.LoggedIn(ed)) return;
+
+        int? open = Job.ProjectId;
+        PromptResult said = ed.GetString(new PromptStringOptions(
+            "\nJob to reset" + (open.HasValue ? $" <{open.Value}>" : "") + ": ") { AllowSpaces = false });
+        if (said.Status != PromptStatus.OK) return;
+        string typed = said.StringResult.Trim();
+        int projectId;
+        if (typed.Length == 0 && open.HasValue) projectId = open.Value;
+        else if (!int.TryParse(typed, out projectId))
+        {
+            ed.WriteMessage("\nNot a job number.");
+            return;
+        }
+
+        string? sure = Prompts.AskKeyword(ed, $"\nDelete ALL operation runs of job {projectId} - every "
+                                              + "drawing, branch and note? This cannot be undone.",
+                                          "No", "Yes", "No");
+        if (sure != "Yes")
+        {
+            ed.WriteMessage("\nCancelled.");
+            return;
+        }
+
+        try
+        {
+            ResetDTO reset = await OperationService.Reset(projectId);
+            if (!string.IsNullOrEmpty(reset.Error))
+            {
+                ed.WriteMessage($"\nReset refused: {reset.Message ?? reset.Error}");
+                return;
+            }
+            ed.WriteMessage($"\nJob {projectId} reset: {reset.RunsDeleted} runs, "
+                            + $"{reset.ArtifactsDeleted} drawings and {reset.NotesDeleted} notes deleted.");
+        }
+        catch (Exception ex)
+        {
+            ed.WriteMessage($"\nError: {ex.Message}");
+            return;
+        }
+
+        if (Job.Paused?.ProjectId == projectId) Job.Paused = null;
+        // The pictures carry no job in their names, so they go whenever this
+        // drawing may be holding this job: it is the one open, or none is.
+        if (open == null || open == projectId)
+        {
+            int pictures;
+            using (doc.LockDocument())
+            using (Transaction tr = db.TransactionManager.StartTransaction())
+            {
+                pictures = GridService.ForgetPictures(tr, db);
+                tr.Commit();
+            }
+            if (pictures > 0) ed.WriteMessage($"\nRemoved {pictures} pictures of earlier states.");
+        }
+        if (open == projectId)
+        {
+            Job.Close();
+            ed.WriteMessage($"\nJob {projectId} closed; ADOPEN it to start again.");
+        }
+        JobView.Report(ed);
+    }
+
     /// <summary>Who is logged in, the job and where it stands, and the options in force.</summary>
     [CommandMethod("ADSTATUS")]
     public void Status()

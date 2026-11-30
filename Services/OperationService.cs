@@ -208,6 +208,32 @@ public static class OperationService
         return await ReadLog(await ApiService.PostForm($"/projects/{projectId}/operations/notes", fields));
     }
 
+    /// <summary>Delete every run of the project, with its drawings and notes (ADRESET).</summary>
+    public static async Task<ResetDTO> Reset(int projectId)
+    {
+        HttpResponseMessage response = await ApiService.PostForm(
+            $"/projects/{projectId}/operations/reset", new Dictionary<string, string>());
+        string body = await response.Content.ReadAsStringAsync();
+        try
+        {
+            ResetDTO? reset = JsonConvert.DeserializeObject<ResetDTO>(body);
+            if (reset != null)
+            {
+                if (!response.IsSuccessStatusCode && string.IsNullOrWhiteSpace(reset.Error))
+                    reset.Error = "http_" + (int)response.StatusCode;
+                return reset;
+            }
+        }
+        catch (JsonException)
+        {
+        }
+        return new ResetDTO
+        {
+            Error = "http_" + (int)response.StatusCode,
+            Message = $"HTTP {(int)response.StatusCode} ({response.ReasonPhrase}) - the response was not JSON.",
+        };
+    }
+
     /// <summary>The project's run log: each operation with what it said and what people wrote.</summary>
     public static async Task<RunLogDTO> Log(int projectId)
     {

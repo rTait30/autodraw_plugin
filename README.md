@@ -38,6 +38,7 @@ next, e.g. `Job 124 at draw_work_points@1. shadesail waits at step 3: ADGO to go
 | `ADNOTE` | Write a note in the job's log, for the job or one item. |
 | `ADLOG` | Read the job's log: what each operation did and said, and people's notes. |
 | `ADRECIPE` | Make or change a recipe by typing its steps; **Save** makes one from a loaded job's last runs. |
+| `ADRESET` | Development only: delete every operation run of a job - its drawings, branches and notes - on the server, and the pictures of its states here. The drawing is left as it is. |
 | `ADOPTIONS` | **Pause** Each/Reviews, **Layout** Replace/Stack/Grid, **Direction** Right/Down, **Depth**. |
 
 ### Options (`ADOPTIONS`)

@@ -276,6 +276,25 @@ public class OperationStateDTO
     public string? Drawing { get; set; }
 }
 
+/// <summary>What `.../operations/reset` deleted of a job.</summary>
+public class ResetDTO
+{
+    [JsonProperty("runs_deleted")]
+    public int RunsDeleted { get; set; }
+
+    [JsonProperty("artifacts_deleted")]
+    public int ArtifactsDeleted { get; set; }
+
+    [JsonProperty("notes_deleted")]
+    public int NotesDeleted { get; set; }
+
+    [JsonProperty("error")]
+    public string? Error { get; set; }
+
+    [JsonProperty("message")]
+    public string? Message { get; set; }
+}
+
 /// <summary>A run's log, as `.../log` reads it and a note written hands it back.</summary>
 public class RunLogDTO
 {
