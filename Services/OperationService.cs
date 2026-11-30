@@ -234,6 +234,16 @@ public static class OperationService
         };
     }
 
+    /// <summary>
+    /// Whether the job is there, asked without touching it: its operation
+    /// endpoints make it a run the first time they are used, even to read.
+    /// Throws on a job that is not (404), as every Get does.
+    /// </summary>
+    public static async Task ProjectExists(int projectId)
+    {
+        await ApiService.Get($"/project/{projectId}");
+    }
+
     /// <summary>The project's run log: each operation with what it said and what people wrote.</summary>
     public static async Task<RunLogDTO> Log(int projectId)
     {

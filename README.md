@@ -19,6 +19,7 @@ ways to work, and `ADSTATUS` always says which one you are in:
 | Mode | When | What a run does |
 | --- | --- | --- |
 | **No job** | A drawing with no job behind it | Works on what you select; asks for everything; keeps nothing. |
+| **Data** | Any drawing that just needs a job's fabric, quantities and so on | Works on what you select; the job answers what it can. Nothing at all is written to the job. |
 | **Attached** | A job drawn mostly by hand | Works on what you select; the job answers what it can (fabric, quantities) and a line goes in its log. Your drawing is never replaced. |
 | **Loaded** | A job the server draws | The job's own drawing is laid in; every run is kept on its history, so you can step back and forward, and pick up where it stopped another day. |
 
@@ -30,7 +31,7 @@ next, e.g. `Job 124 at draw_work_points@1. shadesail waits at step 3: ADGO to go
 | Command | What it does |
 | --- | --- |
 | `ADLOGIN` / `ADLOGOUT` / `ADWHOAMI` | Log in and out. |
-| `ADOPEN` | Open a job by number - **Load** its drawing, or **Attach** it to yours. Enter closes it. |
+| `ADOPEN` | Open a job by number - **Load** its drawing, **Attach** it to yours, or take its **Data** only. Enter closes it. |
 | `ADSTATUS` | Who you are, the job, what is waiting, the options in force. |
 | `ADRUN` | Run an operation or recipe: by number, by name, or several names separated by commas. **Again** (or Enter) repeats the last run with the same answers; **Part** runs a recipe from a chosen step. |
 | `ADGO` | Carry on with a recipe that stopped for you. |
@@ -46,6 +47,8 @@ next, e.g. `Job 124 at draw_work_points@1. shadesail waits at step 3: ADGO to go
 - **Pause** - `Reviews` (default): a recipe stops only at a step marked for a
   person to check. `Each`: it stops after every operation, to step through it.
 - **Layout** - `Replace`: the result takes the place of what was sent.
+  (Pictures are one per operation, named after it; changes made in CAD are
+  kept in the history and the log but not drawn as pictures.)
   `Stack`: it is drawn beside it, and a loaded job's history is drawn beside
   its drawing, one picture per operation. `Grid`: the same, with each item in
   a lane of its own. The pictures stay on the layers they were drawn on (turn

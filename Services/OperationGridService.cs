@@ -53,6 +53,10 @@ public static class OperationGridService
             Clear(tr, db);
             tr.Commit();
         }
+        // Only operations, each one picture (or one per item): a change made
+        // in CAD is kept in the history and the log, but is no operation to
+        // show - the next operation's picture shows what came of it.
+        states = states?.Where(state => state.Source == "operation" && state.Operation != null).ToList();
         if (states == null || states.Count == 0) return;
 
         // One lane per operation: the partial rows and the row that ends them.
@@ -62,10 +66,10 @@ public static class OperationGridService
         {
             waiting.Add(state);
             if (state.Partial) continue;
-            operations.Add((Label(state), waiting));
+            operations.Add((Label(state.Operation), waiting));
             waiting = new List<OperationStateDTO>();
         }
-        if (waiting.Count > 0) operations.Add((Label(waiting[^1]), waiting));
+        if (waiting.Count > 0) operations.Add((Label(waiting[^1].Operation), waiting));
 
         // Across: the job-wide lane first, then the items in the order of their
         // ids - or, stacked, a single lane for everything.
@@ -145,7 +149,7 @@ public static class OperationGridService
                 Point2d at = CellAt(op, 0);
                 Caption(tr, ms, down
                     ? new Point3d(byItem ? left : at.X, byItem ? at.Y + cellH / 2 : at.Y + cellH - text * 1.5, 0)
-                    : new Point3d(at.X, top - text * 1.5, 0), $"{op + 1}. {operations[op].label}", text);
+                    : new Point3d(at.X, top - text * 1.5, 0), operations[op].label, text);
 
                 Extents3d? together = byItem ? null : CellBox(operations[op].rows);
                 foreach (OperationStateDTO state in operations[op].rows)
@@ -237,7 +241,7 @@ public static class OperationGridService
                 tr.AddNewlyCreatedDBObject(picture, true);
                 var placed = new Extents3d(box.Value.MinPoint + move, box.Value.MaxPoint + move);
                 if (!string.IsNullOrEmpty(caption))
-                    Caption(tr, ms, new Point3d(placed.MinPoint.X, placed.MaxPoint.Y + text, 0), $"after {caption}", text);
+                    Caption(tr, ms, new Point3d(placed.MinPoint.X, placed.MaxPoint.Y + text, 0), Label(caption), text);
                 last = placed;
             }
 
@@ -291,11 +295,8 @@ public static class OperationGridService
         }
     }
 
-    private static string Label(OperationStateDTO state)
-    {
-        string what = state.Operation ?? (state.Source == "submitted" ? "changed in CAD" : state.Source ?? "?");
-        return state.Recipe != null ? $"{what} ({state.Recipe})" : what;
-    }
+    /// <summary>The operation's name and nothing else: no version, no recipe.</summary>
+    private static string Label(string? operation) => (operation ?? "?").Split('@')[0];
 
     /// <summary>
     /// The block a row's picture is made of. Under the snapshot prefix, so a
