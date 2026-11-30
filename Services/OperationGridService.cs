@@ -9,43 +9,64 @@ using autodraw_plugin.Models.Operations;
 namespace autodraw_plugin.Services;
 
 /// <summary>
-/// A loaded job's history drawn beside its drawing, as pictures of each state
-/// on the layers it was drawn on (ADOPTIONS Layout Stack or Grid).
+/// Pictures of the states along the way, drawn beside the work in hand - all
+/// positioning is done here; the server places nothing.
 ///
-/// - Stack: one picture per operation along the Direction, oldest first.
-/// - Grid: the same lane of operations, and across it one lane per job item,
-///   the job-wide rows in a lane of their own first.
+/// - A loaded job, Layout Stack: the drawing as it stood after each operation,
+///   one per operation, in order, leading up to the live drawing - to its left
+///   (Direction Right) or above it (Down) - each captioned with the operation.
+/// - A loaded job, Layout Grid: what each operation drew, a cell per item.
+/// - A free run, Stack: the states along the run between what was sent and
+///   the result (LayBeside).
 ///
-/// The server hands out each row of the history (`states=1`) as only what it
-/// drew, where it was made; it places nothing. An operation over the job's
-/// items is a row per item, all but its last `partial`, so a run of partial
-/// rows and the row ending it are one operation.
-///
-/// A picture is a block reference to a block named `ADSNAP_OP&lt;artifact&gt;`,
-/// its entities on their own layers with the AUTODRAW stamp taken off - it is
-/// a picture, not the server's work. It is kept out of everything sent back
-/// by what it is (`IsPicture`), not by a layer, so turning a layer off turns
-/// it off in the pictures too. The drawing in hand stays live where it was made.
+/// A picture is plain geometry on the layers it was drawn on - no block
+/// reference to explode - with the AUTODRAW stamp taken off (it is a
+/// picture, not the server's work) and the PICTURE stamp put on instead. That
+/// stamp is what keeps it out of everything sent back (`IsPicture`), and what
+/// lets the next lay-out clear it, so turning a layer off turns it off in the
+/// pictures too.
 /// </summary>
 public static class OperationGridService
 {
-    private const string Prefix = GridService.SnapshotPrefix + "OP";
+    /// <summary>The XDATA application a picture's entities carry, and nothing else does.</summary>
+    public const string PictureApp = "AUTODRAW_PICTURE";
+
+    // Pictures made as blocks before this, still to be recognised and cleared.
+    private const string OldBlockPrefix = GridService.SnapshotPrefix + "OP";
 
     /// <summary>Whether a loaded job's history is drawn beside it, and so asked for.</summary>
     public static bool Shown => PluginSettings.Current.OperationsGrid
                                 || string.Equals(PluginSettings.Current.Layout, "Stack",
                                                  StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// What a loaded job asks for its states as: in the grid, what each row
+    /// drew; stacked, the whole drawing after it.
+    /// </summary>
+    public static string StatesAsked => PluginSettings.Current.OperationsGrid ? "1" : "full";
+
     /// <summary>Whether an entity is one of these pictures, never to be sent to the server.</summary>
-    public static bool IsPicture(Entity entity) =>
-        entity is BlockReference placed && placed.Name.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase);
+    public static bool IsPicture(Entity entity)
+    {
+        if (entity is BlockReference placed
+            && placed.Name.StartsWith(OldBlockPrefix, StringComparison.OrdinalIgnoreCase)) return true;
+        using ResultBuffer? mark = entity.GetXDataForApplication(PictureApp);
+        return mark != null;
+    }
+
+    /// <summary>A picture laid in: its entities, and where they are now.</summary>
+    private sealed class Picture
+    {
+        public List<ObjectId> Ids { get; init; } = new();
+        public Extents3d Box { get; set; }
+    }
 
     /// <summary>
-    /// Lay the history out, replacing the pictures there were. Nothing without
-    /// states. `byItem` gives each item its own lane (Grid); otherwise each
-    /// operation is one picture of everything it drew (Stack).
+    /// Lay a loaded job's history out, replacing the pictures there were.
+    /// Nothing without states. The caller holds the document lock.
     /// </summary>
-    public static void Lay(Document doc, List<OperationStateDTO>? states, string direction, bool byItem)
+    public static void Lay(Document doc, List<OperationStateDTO>? states, string direction,
+                           bool byItem, int? current)
     {
         Database db = doc.Database;
         using (Transaction tr = db.TransactionManager.StartTransaction())
@@ -53,13 +74,13 @@ public static class OperationGridService
             Clear(tr, db);
             tr.Commit();
         }
-        // Only operations, each one picture (or one per item): a change made
-        // in CAD is kept in the history and the log, but is no operation to
-        // show - the next operation's picture shows what came of it.
+
+        // Only operations: a change made in CAD is kept in the history and the
+        // log, but is no operation to show - the next one shows what came of it.
         states = states?.Where(state => state.Source == "operation" && state.Operation != null).ToList();
         if (states == null || states.Count == 0) return;
 
-        // One lane per operation: the partial rows and the row that ends them.
+        // An operation is its rows by item, all but the last partial.
         var operations = new List<(string label, List<OperationStateDTO> rows)>();
         var waiting = new List<OperationStateDTO>();
         foreach (OperationStateDTO state in states)
@@ -71,111 +92,129 @@ public static class OperationGridService
         }
         if (waiting.Count > 0) operations.Add((Label(waiting[^1].Operation), waiting));
 
-        // Across: the job-wide lane first, then the items in the order of their
-        // ids - or, stacked, a single lane for everything.
-        List<int?> items = new() { null };
-        if (byItem)
-        {
-            items = states.Where(state => state.ItemId != null)
-                .Select(state => state.ItemId).Distinct().OrderBy(id => id).ToList();
-            if (states.Any(state => state.ItemId == null)) items.Insert(0, null);
-        }
-        int LaneOf(OperationStateDTO state) => byItem ? items.IndexOf(state.ItemId) : 0;
+        if (byItem) LayGrid(db, operations, direction);
+        else LayStack(db, operations, direction, current);
+    }
 
-        // Defined once each: a row's drawing never changes once saved.
-        foreach (OperationStateDTO state in states)
+    /// <summary>
+    /// One picture per operation - the whole drawing after it - in order, the
+    /// last ending next to the live drawing, which is the state after the
+    /// newest and is captioned as it.
+    /// </summary>
+    private static void LayStack(Database db, List<(string label, List<OperationStateDTO> rows)> operations,
+                                 string direction, int? current)
+    {
+        bool down = string.Equals(direction, "Down", StringComparison.OrdinalIgnoreCase);
+        Extents3d? live = Live(db);
+
+        // The newest is the drawing in hand already: captioned, not drawn twice.
+        string? now = null;
+        var shown = operations.ToList();
+        if (shown.Count > 0 && shown[^1].rows[^1].ArtifactId == current)
         {
-            string name = BlockName(state);
-            if (!string.IsNullOrEmpty(state.Drawing) && !GridService.HasBlock(db, name))
-            {
-                GridService.DefineBlock(db, name, state.Drawing);
-                Unstamp(db, name);
-            }
+            now = shown[^1].label;
+            shown.RemoveAt(shown.Count - 1);
         }
+
+        var pictures = new List<(Picture picture, string label)>();
+        foreach (var (label, rows) in shown)
+        {
+            Picture? picture = Import(db, rows[^1].Drawing);
+            if (picture != null) pictures.Add((picture, label));
+        }
+
+        var boxes = pictures.Select(p => p.picture.Box).ToList();
+        if (live.HasValue) boxes.Add(live.Value);
+        if (boxes.Count == 0) return;
+        double size = boxes.Max(Size);
+        double gap = Math.Max(size * 0.15, 1.0);
+        double text = Math.Max(size * 0.03, 1.0);
 
         using (Transaction tr = db.TransactionManager.StartTransaction())
         {
             AutoDrawVisualizer.EnsureLayer(tr, db, AutoDrawVisualizer.CaptionLayer);
-            BlockTable bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
-            BlockTableRecord ms = (BlockTableRecord)tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForWrite);
+            BlockTableRecord ms = Modelspace(tr, db, OpenMode.ForWrite);
 
-            // What each row drew, measured, so every cell can be as big as the
-            // biggest and the pictures line up.
-            var extents = new Dictionary<int, Extents3d>();
-            foreach (OperationStateDTO state in states)
+            // From the live drawing back to the first: each clear of the one
+            // after it, one way only, as states kept by hand are.
+            Extents3d? next = live;
+            for (int i = pictures.Count - 1; i >= 0; i--)
             {
-                string name = BlockName(state);
-                if (!bt.Has(name)) continue;
-                Extents3d? box = Measure(tr, (BlockTableRecord)tr.GetObject(bt[name], OpenMode.ForRead));
-                if (box.HasValue) extents[state.ArtifactId] = box.Value;
+                Picture picture = pictures[i].picture;
+                Extents3d box = picture.Box;
+                Vector3d move = next is not Extents3d after
+                    ? new Vector3d(0, 0, 0)
+                    : down ? new Vector3d(0, after.MaxPoint.Y + gap + text * 2 - box.MinPoint.Y, 0)
+                           : new Vector3d(after.MinPoint.X - gap - box.MaxPoint.X, 0, 0);
+                Move(tr, picture, move);
+                next = picture.Box;
             }
-            if (extents.Count == 0) { tr.Commit(); return; }
+            foreach (var (picture, label) in pictures)
+                Caption(tr, ms, new Point3d(picture.Box.MinPoint.X, picture.Box.MaxPoint.Y + text, 0), label, text);
+            if (now != null && live.HasValue)
+                Caption(tr, ms, new Point3d(live.Value.MinPoint.X, live.Value.MaxPoint.Y + text, 0), now, text);
+            tr.Commit();
+        }
+    }
 
-            // An operation's cell holds all its rows when they share a lane, so
-            // it is measured as their union.
-            Extents3d? CellBox(List<OperationStateDTO> rows) => rows
-                .Where(row => extents.ContainsKey(row.ArtifactId))
-                .Aggregate((Extents3d?)null, (box, row) => Grow(box, extents[row.ArtifactId]));
-            var boxes = operations.SelectMany(op => byItem
-                    ? op.rows.Where(row => extents.ContainsKey(row.ArtifactId)).Select(row => (Extents3d?)extents[row.ArtifactId])
-                    : new[] { CellBox(op.rows) })
-                .Where(box => box.HasValue).Select(box => box!.Value).ToList();
-            double width = boxes.Max(box => box.MaxPoint.X - box.MinPoint.X);
-            double height = boxes.Max(box => box.MaxPoint.Y - box.MinPoint.Y);
-            double gap = Math.Max(Math.Max(width, height) * 0.15, 1.0);
-            double cellW = width + gap, cellH = height + gap;
-            double text = Math.Max(Math.Min(cellW, cellH) * 0.04, 1.0);
+    /// <summary>
+    /// What each operation drew, a cell per item: operations along the
+    /// Direction, the job's items across them, the job-wide rows first.
+    /// </summary>
+    private static void LayGrid(Database db, List<(string label, List<OperationStateDTO> rows)> operations,
+                                string direction)
+    {
+        bool down = string.Equals(direction, "Down", StringComparison.OrdinalIgnoreCase);
+        var rows = operations.SelectMany(op => op.rows).ToList();
+        List<int?> items = rows.Where(row => row.ItemId != null)
+            .Select(row => row.ItemId).Distinct().OrderBy(id => id).ToList();
+        if (rows.Any(row => row.ItemId == null)) items.Insert(0, null);
 
-            // Beside the live drawing - to its right, or under it running down -
-            // leaving room for the lanes' captions.
-            bool down = string.Equals(direction, "Down", StringComparison.OrdinalIgnoreCase);
-            Extents3d? live = Live(tr, ms);
-            double left = live.HasValue
-                ? (down ? live.Value.MinPoint.X : live.Value.MaxPoint.X + gap)
-                : 0.0;
-            double top = live.HasValue
-                ? (down ? live.Value.MinPoint.Y - gap : live.Value.MaxPoint.Y)
-                : 0.0;
-            double captionW = byItem ? text * 14 : 0, captionH = text * 3;
-            double x0 = left + captionW, y0 = top - captionH;
+        var cells = new List<(int op, int lane, Picture picture)>();
+        for (int op = 0; op < operations.Count; op++)
+            foreach (OperationStateDTO row in operations[op].rows)
+            {
+                Picture? picture = Import(db, row.Drawing);
+                if (picture != null) cells.Add((op, items.IndexOf(row.ItemId), picture));
+            }
+        if (cells.Count == 0) return;
 
-            // Operations run the Direction set; items run across them.
-            Point2d CellAt(int operation, int lane) => down
-                ? new Point2d(x0 + lane * cellW, y0 - (operation + 1) * cellH)
-                : new Point2d(x0 + operation * cellW, y0 - (lane + 1) * cellH);
+        double width = cells.Max(c => c.picture.Box.MaxPoint.X - c.picture.Box.MinPoint.X);
+        double height = cells.Max(c => c.picture.Box.MaxPoint.Y - c.picture.Box.MinPoint.Y);
+        double gap = Math.Max(Math.Max(width, height) * 0.15, 1.0);
+        double cellW = width + gap, cellH = height + gap;
+        double text = Math.Max(Math.Min(cellW, cellH) * 0.04, 1.0);
 
+        Extents3d? live = Live(db, cells.SelectMany(c => c.picture.Ids));
+        double left = live.HasValue ? (down ? live.Value.MinPoint.X : live.Value.MaxPoint.X + gap) : 0.0;
+        double top = live.HasValue ? (down ? live.Value.MinPoint.Y - gap : live.Value.MaxPoint.Y) : 0.0;
+        double x0 = left + text * 14, y0 = top - text * 3;
+        Point2d CellAt(int operation, int lane) => down
+            ? new Point2d(x0 + lane * cellW, y0 - (operation + 1) * cellH)
+            : new Point2d(x0 + operation * cellW, y0 - (lane + 1) * cellH);
+
+        using (Transaction tr = db.TransactionManager.StartTransaction())
+        {
+            AutoDrawVisualizer.EnsureLayer(tr, db, AutoDrawVisualizer.CaptionLayer);
+            BlockTableRecord ms = Modelspace(tr, db, OpenMode.ForWrite);
+            foreach (var (op, lane, picture) in cells)
+            {
+                Point2d cell = CellAt(op, lane);
+                Move(tr, picture, new Vector3d(cell.X + gap / 2 - picture.Box.MinPoint.X,
+                                               cell.Y + gap / 2 - picture.Box.MinPoint.Y, 0));
+            }
             for (int op = 0; op < operations.Count; op++)
             {
                 Point2d at = CellAt(op, 0);
-                Caption(tr, ms, down
-                    ? new Point3d(byItem ? left : at.X, byItem ? at.Y + cellH / 2 : at.Y + cellH - text * 1.5, 0)
-                    : new Point3d(at.X, top - text * 1.5, 0), operations[op].label, text);
-
-                Extents3d? together = byItem ? null : CellBox(operations[op].rows);
-                foreach (OperationStateDTO state in operations[op].rows)
-                {
-                    if (!extents.TryGetValue(state.ArtifactId, out Extents3d own)) continue;
-                    Extents3d box = together ?? own;
-                    Point2d cell = CellAt(op, LaneOf(state));
-                    // The cell's content by its lower-left corner, a half gap in.
-                    var shift = new Vector3d(cell.X + gap / 2 - box.MinPoint.X,
-                                             cell.Y + gap / 2 - box.MinPoint.Y, 0);
-                    var picture = new BlockReference(Point3d.Origin + shift, bt[BlockName(state)]) { Layer = "0" };
-                    ms.AppendEntity(picture);
-                    tr.AddNewlyCreatedDBObject(picture, true);
-                }
+                Caption(tr, ms, down ? new Point3d(left, at.Y + cellH / 2, 0)
+                                     : new Point3d(at.X, top - text * 1.5, 0), operations[op].label, text);
             }
-
-            if (byItem)
+            for (int lane = 0; lane < items.Count; lane++)
             {
-                for (int lane = 0; lane < items.Count; lane++)
-                {
-                    Point2d at = CellAt(0, lane);
-                    string label = items[lane] == null ? "Job" : $"Item {items[lane]}";
-                    Caption(tr, ms, down
-                        ? new Point3d(at.X, top - text * 1.5, 0)
-                        : new Point3d(left, at.Y + cellH / 2, 0), label, text);
-                }
+                Point2d at = CellAt(0, lane);
+                Caption(tr, ms, down ? new Point3d(at.X, top - text * 1.5, 0)
+                                     : new Point3d(left, at.Y + cellH / 2, 0),
+                        items[lane] == null ? "Job" : $"Item {items[lane]}", text);
             }
             tr.Commit();
         }
@@ -183,9 +222,9 @@ public static class OperationGridService
 
     /// <summary>
     /// A free run stacked: what came back laid beside what was sent - to its
-    /// right, or under it - and before it, in order, a picture of each state
-    /// along the way (`states`), each captioned with the step it follows. The
-    /// server placed none of it; the caller holds the document lock.
+    /// right, or under it - and before it, in order, the drawing after each
+    /// step along the way (`states`), each captioned with its step. The caller
+    /// holds the document lock.
     /// </summary>
     public static void LayBeside(Document doc, ObjectId[] sent, List<OperationStateDTO>? states,
                                  List<ObjectId> result, string direction)
@@ -193,62 +232,45 @@ public static class OperationGridService
         Database db = doc.Database;
         bool down = string.Equals(direction, "Down", StringComparison.OrdinalIgnoreCase);
 
-        // Free states have no id to be known by, so each picture is its own.
-        var pictures = new List<(string name, string? caption)>();
+        var pictures = new List<(Picture picture, string? caption)>();
         foreach (OperationStateDTO state in states ?? new List<OperationStateDTO>())
         {
-            if (string.IsNullOrEmpty(state.Drawing)) continue;
-            string name = Prefix + "F" + Guid.NewGuid().ToString("N");
-            GridService.DefineBlock(db, name, state.Drawing);
-            Unstamp(db, name);
-            pictures.Add((name, state.Caption));
+            Picture? picture = Import(db, state.Drawing);
+            if (picture != null) pictures.Add((picture, state.Caption));
         }
 
         using (Transaction tr = db.TransactionManager.StartTransaction())
         {
             AutoDrawVisualizer.EnsureLayer(tr, db, AutoDrawVisualizer.CaptionLayer);
-            BlockTable bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
-            BlockTableRecord ms = (BlockTableRecord)tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForWrite);
+            BlockTableRecord ms = Modelspace(tr, db, OpenMode.ForWrite);
 
-            Extents3d? Union(IEnumerable<ObjectId> ids) => ids
-                .Select(id => (tr.GetObject(id, OpenMode.ForRead) as Entity)?.Bounds)
-                .Aggregate((Extents3d?)null, Grow);
-
-            Extents3d? last = Union(sent);
-            Extents3d? mine = Union(result);
-            var sizes = new[] { last, mine }.Concat(pictures.Select(p =>
-                    Measure(tr, (BlockTableRecord)tr.GetObject(bt[p.name], OpenMode.ForRead))))
-                .Where(box => box.HasValue).Select(box => box!.Value).ToList();
+            Extents3d? last = Union(tr, sent);
+            Extents3d? mine = Union(tr, result);
+            var sizes = new[] { last, mine }.Where(box => box.HasValue).Select(box => box!.Value)
+                .Concat(pictures.Select(p => p.picture.Box)).ToList();
             if (sizes.Count == 0) { tr.Commit(); return; }
-            double size = sizes.Max(box => Math.Max(box.MaxPoint.X - box.MinPoint.X, box.MaxPoint.Y - box.MinPoint.Y));
+            double size = sizes.Max(Size);
             double gap = Math.Max(size * 0.15, 1.0);
             double text = Math.Max(size * 0.03, 1.0);
 
-            // Clear of the last thing placed, one way only, as a hand drawing
-            // keeps each state beside the one before.
+            // Clear of the last thing placed, one way only.
             Vector3d Beside(Extents3d box) => last is not Extents3d after
                 ? new Vector3d(0, 0, 0)
-                : down ? new Vector3d(0, after.MinPoint.Y - gap - box.MaxPoint.Y, 0)
+                : down ? new Vector3d(0, after.MinPoint.Y - gap - text * 2 - box.MaxPoint.Y, 0)
                        : new Vector3d(after.MaxPoint.X + gap - box.MinPoint.X, 0, 0);
 
-            foreach (var (name, caption) in pictures)
+            foreach (var (picture, caption) in pictures)
             {
-                Extents3d? box = Measure(tr, (BlockTableRecord)tr.GetObject(bt[name], OpenMode.ForRead));
-                if (!box.HasValue) continue;
-                Vector3d move = Beside(box.Value);
-                var picture = new BlockReference(Point3d.Origin + move, bt[name]) { Layer = "0" };
-                ms.AppendEntity(picture);
-                tr.AddNewlyCreatedDBObject(picture, true);
-                var placed = new Extents3d(box.Value.MinPoint + move, box.Value.MaxPoint + move);
+                Move(tr, picture, Beside(picture.Box));
                 if (!string.IsNullOrEmpty(caption))
-                    Caption(tr, ms, new Point3d(placed.MinPoint.X, placed.MaxPoint.Y + text, 0), Label(caption), text);
-                last = placed;
+                    Caption(tr, ms, new Point3d(picture.Box.MinPoint.X, picture.Box.MaxPoint.Y + text, 0),
+                            Label(caption), text);
+                last = picture.Box;
             }
 
             if (mine.HasValue)
             {
-                Vector3d move = Beside(mine.Value);
-                Matrix3d shift = Matrix3d.Displacement(move);
+                Matrix3d shift = Matrix3d.Displacement(Beside(mine.Value));
                 foreach (ObjectId id in result)
                     ((Entity)tr.GetObject(id, OpenMode.ForWrite)).TransformBy(shift);
             }
@@ -256,12 +278,10 @@ public static class OperationGridService
         }
     }
 
-    /// <summary>Erase every picture placed; the definitions stay, a row never changing.</summary>
+    /// <summary>Erase every picture: the entities marked as one, and any made as blocks before.</summary>
     public static void Clear(Transaction tr, Database db)
     {
-        BlockTable bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
-        BlockTableRecord ms = (BlockTableRecord)tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForRead);
-        foreach (ObjectId id in ms)
+        foreach (ObjectId id in Modelspace(tr, db, OpenMode.ForRead))
         {
             if (tr.GetObject(id, OpenMode.ForRead) is Entity ent && IsPicture(ent))
             {
@@ -272,37 +292,64 @@ public static class OperationGridService
     }
 
     /// <summary>
-    /// Take the AUTODRAW stamp off a picture's entities. It says "the server
-    /// drew this and can redraw it", which a picture is not - and a picture
-    /// exploded with it on would carry the live entities' own ids.
+    /// A state's DXF laid in as a picture: cloned in where it was made, the
+    /// AUTODRAW stamp swapped for the PICTURE one. Null when it holds nothing.
     /// </summary>
-    private static void Unstamp(Database db, string name)
+    private static Picture? Import(Database db, string? base64)
     {
+        if (string.IsNullOrEmpty(base64)) return null;
+        HashSet<ObjectId> before;
         using (Transaction tr = db.TransactionManager.StartTransaction())
         {
-            BlockTable bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
-            if (!bt.Has(name)) { tr.Commit(); return; }
-            var block = (BlockTableRecord)tr.GetObject(bt[name], OpenMode.ForRead);
-            foreach (ObjectId id in block)
-            {
-                if (tr.GetObject(id, OpenMode.ForRead) is not Entity ent) continue;
-                if (ent.GetXDataForApplication("AUTODRAW") == null) continue;
-                ent.UpgradeOpen();
-                // Naming the application alone removes its data.
-                ent.XData = new ResultBuffer(new TypedValue((int)DxfCode.ExtendedDataRegAppName, "AUTODRAW"));
-            }
+            before = new HashSet<ObjectId>(Modelspace(tr, db, OpenMode.ForRead).Cast<ObjectId>());
             tr.Commit();
         }
+        DxfTransferService.ImportBase64(db, base64);
+
+        using (Transaction tr = db.TransactionManager.StartTransaction())
+        {
+            EnsureApp(tr, db);
+            var ids = new List<ObjectId>();
+            Extents3d? box = null;
+            foreach (ObjectId id in Modelspace(tr, db, OpenMode.ForRead))
+            {
+                if (before.Contains(id)) continue;
+                var ent = (Entity)tr.GetObject(id, OpenMode.ForWrite);
+                // Naming an application alone removes its data.
+                if (ent.GetXDataForApplication("AUTODRAW") != null)
+                    ent.XData = new ResultBuffer(new TypedValue((int)DxfCode.ExtendedDataRegAppName, "AUTODRAW"));
+                ent.XData = new ResultBuffer(new TypedValue((int)DxfCode.ExtendedDataRegAppName, PictureApp),
+                                             new TypedValue((int)DxfCode.ExtendedDataAsciiString, "picture"));
+                ids.Add(id);
+                box = Grow(box, ent.Bounds);
+            }
+            tr.Commit();
+            if (ids.Count == 0 || !box.HasValue) return ids.Count == 0 ? null : new Picture { Ids = ids };
+            return new Picture { Ids = ids, Box = box.Value };
+        }
+    }
+
+    private static void Move(Transaction tr, Picture picture, Vector3d move)
+    {
+        if (move.IsZeroLength()) return;
+        Matrix3d shift = Matrix3d.Displacement(move);
+        foreach (ObjectId id in picture.Ids)
+            ((Entity)tr.GetObject(id, OpenMode.ForWrite)).TransformBy(shift);
+        picture.Box = new Extents3d(picture.Box.MinPoint + move, picture.Box.MaxPoint + move);
+    }
+
+    private static void EnsureApp(Transaction tr, Database db)
+    {
+        var apps = (RegAppTable)tr.GetObject(db.RegAppTableId, OpenMode.ForRead);
+        if (apps.Has(PictureApp)) return;
+        apps.UpgradeOpen();
+        var app = new RegAppTableRecord { Name = PictureApp };
+        apps.Add(app);
+        tr.AddNewlyCreatedDBObject(app, true);
     }
 
     /// <summary>The operation's name and nothing else: no version, no recipe.</summary>
     private static string Label(string? operation) => (operation ?? "?").Split('@')[0];
-
-    /// <summary>
-    /// The block a row's picture is made of. Under the snapshot prefix, so a
-    /// reset forgets it: the server reuses ids once a job's states are deleted.
-    /// </summary>
-    private static string BlockName(OperationStateDTO state) => Prefix + state.ArtifactId;
 
     private static void Caption(Transaction tr, BlockTableRecord ms, Point3d at, string words, double height)
     {
@@ -317,27 +364,38 @@ public static class OperationGridService
         tr.AddNewlyCreatedDBObject(caption, true);
     }
 
-    private static Extents3d? Measure(Transaction tr, BlockTableRecord block)
+    private static BlockTableRecord Modelspace(Transaction tr, Database db, OpenMode mode)
     {
-        Extents3d? box = null;
-        foreach (ObjectId id in block)
-            box = Grow(box, (tr.GetObject(id, OpenMode.ForRead) as Entity)?.Bounds);
-        return box;
+        BlockTable bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
+        return (BlockTableRecord)tr.GetObject(bt[BlockTableRecord.ModelSpace], mode);
     }
 
     /// <summary>The drawing in hand: everything in modelspace but the decoration and the pictures.</summary>
-    private static Extents3d? Live(Transaction tr, BlockTableRecord ms)
+    private static Extents3d? Live(Database db, IEnumerable<ObjectId>? besides = null)
     {
         var decoration = new HashSet<string>(AutoDrawVisualizer.DecorationLayers,
                                              StringComparer.OrdinalIgnoreCase);
-        Extents3d? box = null;
-        foreach (ObjectId id in ms)
+        var skip = new HashSet<ObjectId>(besides ?? Enumerable.Empty<ObjectId>());
+        using (Transaction tr = db.TransactionManager.StartTransaction())
         {
-            if (tr.GetObject(id, OpenMode.ForRead) is Entity ent && !decoration.Contains(ent.Layer) && !IsPicture(ent))
-                box = Grow(box, ent.Bounds);
+            Extents3d? box = null;
+            foreach (ObjectId id in Modelspace(tr, db, OpenMode.ForRead))
+            {
+                if (skip.Contains(id)) continue;
+                if (tr.GetObject(id, OpenMode.ForRead) is Entity ent && !decoration.Contains(ent.Layer) && !IsPicture(ent))
+                    box = Grow(box, ent.Bounds);
+            }
+            tr.Commit();
+            return box;
         }
-        return box;
     }
+
+    private static Extents3d? Union(Transaction tr, IEnumerable<ObjectId> ids) => ids
+        .Select(id => (tr.GetObject(id, OpenMode.ForRead) as Entity)?.Bounds)
+        .Aggregate((Extents3d?)null, Grow);
+
+    private static double Size(Extents3d box) =>
+        Math.Max(box.MaxPoint.X - box.MinPoint.X, box.MaxPoint.Y - box.MinPoint.Y);
 
     private static Extents3d? Grow(Extents3d? box, Extents3d? more)
     {

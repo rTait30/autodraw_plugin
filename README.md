@@ -47,12 +47,13 @@ next, e.g. `Job 124 at draw_work_points@1. shadesail waits at step 3: ADGO to go
 - **Pause** - `Reviews` (default): a recipe stops only at a step marked for a
   person to check. `Each`: it stops after every operation, to step through it.
 - **Layout** - `Replace`: the result takes the place of what was sent.
-  (Pictures are one per operation, named after it; changes made in CAD are
-  kept in the history and the log but not drawn as pictures.)
-  `Stack`: it is drawn beside it, and a loaded job's history is drawn beside
-  its drawing, one picture per operation. `Grid`: the same, with each item in
-  a lane of its own. The pictures stay on the layers they were drawn on (turn
-  a layer off and it goes in the pictures too) and are never sent back.
+  `Stack`: it is drawn beside it; and a loaded job shows the drawing as it
+  stood after each operation, one by one in order, leading up to the live
+  drawing (to its left, or above it running Down), each labelled with the
+  operation. `Grid`: what each operation drew, with each item in a lane of
+  its own. These pictures are plain geometry on the layers it was drawn on -
+  no blocks - and are never sent back; changes made in CAD are kept in the
+  history and the log but not drawn as pictures.
 - **Direction** - which way stacked states and the grid run.
 - **Depth** - in Stack, how many of a free run's in-between states to draw,
   as pictures between what you selected and the result.

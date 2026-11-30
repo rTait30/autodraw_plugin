@@ -55,10 +55,12 @@ public class JobCommands
         // Loading replaces the drawing, so a drawing with work in it is
         // attached unless the person says otherwise.
         bool drawn = Prompts.WithoutDecoration(doc.Database, Prompts.AllOfModelspace(doc.Database)).Length > 0;
-        string? how = Prompts.AskKeyword(ed, drawn
-            ? "\n[Load] the job's drawing in place of this one, [Attach] it to your drawing as it is, or take its [Data] only, writing nothing to it"
-            : "\n[Load] the job's drawing, [Attach] it to your drawing, or take its [Data] only, writing nothing to it",
-            drawn ? "Attach" : "Load", "Load", "Attach", "Data");
+        ed.WriteMessage("\n  Load   - lay the job's drawing in" + (drawn ? ", in place of this one" : "")
+                        + "; runs are kept on the job's history"
+                        + "\n  Attach - keep your drawing; the job answers runs and keeps a log line of each"
+                        + "\n  Data   - keep your drawing; the job only answers runs, nothing is written to it");
+        string? how = Prompts.AskKeyword(ed, $"Open job {projectId}", drawn ? "Attach" : "Load",
+                                         "Load", "Attach", "Data");
         if (how == null) return;
 
         try
@@ -120,8 +122,8 @@ public class JobCommands
             return;
         }
 
-        string? sure = Prompts.AskKeyword(ed, $"\nDelete ALL operation runs of job {projectId} - every "
-                                              + "drawing, branch and note? This cannot be undone.",
+        string? sure = Prompts.AskKeyword(ed, $"Delete ALL operation runs of job {projectId} - every "
+                                              + "drawing, branch and note? This cannot be undone",
                                           "No", "Yes", "No");
         if (sure != "Yes")
         {
@@ -155,6 +157,8 @@ public class JobCommands
             using (doc.LockDocument())
             using (Transaction tr = db.TransactionManager.StartTransaction())
             {
+                // The history laid out beside the drawing, then any made as blocks.
+                OperationGridService.Clear(tr, db);
                 pictures = GridService.ForgetPictures(tr, db);
                 tr.Commit();
             }
@@ -355,7 +359,7 @@ public class Options
                 case "Pause":
                 {
                     string? said = Prompts.AskKeyword(ed,
-                        "\nA recipe stops [Each] after every operation, or only at [Reviews]",
+                        "A recipe stops after each operation, or only at reviews",
                         settings.StepThrough ? "Each" : "Reviews", "Each", "Reviews");
                     if (said == null) continue;
                     settings.StepThrough = said == "Each";
@@ -364,7 +368,7 @@ public class Options
                 case "Layout":
                 {
                     string? said = Prompts.AskKeyword(ed,
-                        "\nEach state [Replace] over the last, [Stack] beside it, or a job's history as a [Grid] of operations by items",
+                        "Each state replaces the last, stacks beside it, or a job's history as a grid of operations by items",
                         LayoutOf(settings), "Replace", "Stack", "Grid");
                     if (said == null) continue;
                     // Grid is for a job's history only; free runs keep Replace or Stack.
@@ -374,7 +378,7 @@ public class Options
                 }
                 case "Direction":
                 {
-                    string? said = Prompts.AskKeyword(ed, "\nStates run [Right/Down]", settings.Direction, "Right", "Down");
+                    string? said = Prompts.AskKeyword(ed, "States run", settings.Direction, "Right", "Down");
                     if (said == null) continue;
                     settings.Direction = said;
                     break;

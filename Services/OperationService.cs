@@ -111,7 +111,7 @@ public static class OperationService
             ["layout"] = "replace",
             ["direction"] = PluginSettings.Current.Direction.ToLowerInvariant(),
         };
-        if (OperationGridService.Shown) fields["states"] = "1";
+        if (OperationGridService.Shown) fields["states"] = OperationGridService.StatesAsked;
         return fields;
     }
 

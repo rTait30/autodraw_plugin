@@ -47,7 +47,8 @@ internal static class JobView
             // on the layers each was drawn on.
             if (OperationGridService.Shown)
                 OperationGridService.Lay(doc, drawn.States, PluginSettings.Current.Direction,
-                                         byItem: PluginSettings.Current.OperationsGrid);
+                                         byItem: PluginSettings.Current.OperationsGrid,
+                                         current: drawn.ArtifactId);
         }
         doc.Editor.Regen();
 

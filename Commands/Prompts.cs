@@ -132,9 +132,14 @@ internal static class Prompts
     }
 
     /// <summary>One of a few words, the one in force by default; null when cancelled.</summary>
-    public static string? AskKeyword(Editor ed, string message, string now, params string[] words)
+    /// <remarks>
+    /// The question is plain words, no brackets: AutoCAD writes the choices
+    /// after it as it always does - `Open job 124 [Load/Attach/Data] &lt;Load&gt;:` -
+    /// and a question with brackets of its own reads as a broken prompt.
+    /// </remarks>
+    public static string? AskKeyword(Editor ed, string question, string now, params string[] words)
     {
-        var options = new PromptKeywordOptions(message);
+        var options = new PromptKeywordOptions("\n" + question.TrimStart('\n')) { AppendKeywordsToMessage = true };
         foreach (string word in words) options.Keywords.Add(word);
         options.Keywords.Default = now;
         PromptResult said = ed.GetKeywords(options);
