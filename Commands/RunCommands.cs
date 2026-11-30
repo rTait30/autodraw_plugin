@@ -51,15 +51,14 @@ public class RunCommands
             Job.Paused = null;
             // Started part way into a recipe (Part): on a loaded job, the step
             // is run again from the drawing it was last run on, the server's
-            // own, as a new branch; elsewhere it goes on as ADGO does - each
-            // item selected where the step is item by item, else the drawing.
+            // own, as a new branch; elsewhere on what is selected, from that
+            // step, as any run is.
             bool part = chosen.Start > 1;
             if (Job.IsLoaded)
                 await OnJob(doc, Job.ProjectId!.Value, chosen.Name, chosen.Inputs, chosen.Start,
                             rerun: part);
             else
-                await Free(doc, chosen.Name, chosen.Inputs, chosen.Start, null,
-                           select: part && Job.AnswersFrom.HasValue);
+                await Free(doc, chosen.Name, chosen.Inputs, chosen.Start, null);
         }
         catch (Exception ex)
         {
