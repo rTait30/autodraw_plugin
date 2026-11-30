@@ -56,9 +56,9 @@ public class JobCommands
         // attached unless the person says otherwise.
         bool drawn = Prompts.WithoutDecoration(doc.Database, Prompts.AllOfModelspace(doc.Database)).Length > 0;
         string? how = Prompts.AskKeyword(ed, drawn
-            ? "\n[Load] the job's drawing in place of this one, or [Attach] it to your drawing as it is"
-            : "\n[Load] the job's drawing, or [Attach] it to your drawing", drawn ? "Attach" : "Load",
-            "Load", "Attach");
+            ? "\n[Load] the job's drawing in place of this one, [Attach] it to your drawing as it is, or take its [Data] only, writing nothing to it"
+            : "\n[Load] the job's drawing, [Attach] it to your drawing, or take its [Data] only, writing nothing to it",
+            drawn ? "Attach" : "Load", "Load", "Attach", "Data");
         if (how == null) return;
 
         try
@@ -72,10 +72,8 @@ public class JobCommands
             }
             else
             {
-                // Asked for the log only to know the job is there.
-                RunLogDTO log = await OperationService.Log(projectId);
-                if (!string.IsNullOrEmpty(log.Error)) { ed.WriteMessage($"\n{log.Message ?? log.Error}"); return; }
-                Job.Open(projectId, JobMode.Attached);
+                await OperationService.ProjectExists(projectId);
+                Job.Open(projectId, how == "Data" ? JobMode.Data : JobMode.Attached);
             }
         }
         catch (System.Net.Http.HttpRequestException ex)
@@ -105,6 +103,7 @@ public class JobCommands
         {
             JobMode.Loaded => "\nThe job's drawing is laid in: runs are kept on its history.",
             JobMode.Attached => "\nThe drawing is yours: runs work on what you select, the job answers and keeps the log.",
+            JobMode.Data => "\nThe drawing is yours: runs work on what you select and the job only answers; nothing is written to it.",
             _ => "\nNo job: runs work on what you select and ask everything.",
         });
         ed.WriteMessage($"\nOptions: recipes stop {(settings.StepThrough ? "after every operation" : "at reviews")}, "
@@ -152,9 +151,11 @@ public class JobCommands
     {
         Editor ed = Application.DocumentManager.MdiActiveDocument.Editor;
         if (!Prompts.LoggedIn(ed)) return;
-        if (!Job.IsOpen)
+        if (!Job.Writable)
         {
-            ed.WriteMessage("\nNo job open (ADOPEN): a note goes in a job's log.");
+            ed.WriteMessage(Job.Mode == JobMode.Data
+                ? $"\nJob {Job.ProjectId} is open for its data only: ADOPEN it and Attach or Load to write in its log."
+                : "\nNo job open (ADOPEN): a note goes in a job's log.");
             return;
         }
         PromptResult typed = ed.GetString(new PromptStringOptions("\nNote: ") { AllowSpaces = true });
@@ -195,9 +196,13 @@ public class JobCommands
     {
         Editor ed = Application.DocumentManager.MdiActiveDocument.Editor;
         if (!Prompts.LoggedIn(ed)) return;
-        if (!Job.IsOpen)
+        // Reading the log makes the job a run if it has none: not for a job
+        // open for its data only.
+        if (!Job.Writable)
         {
-            ed.WriteMessage("\nNo job open (ADOPEN).");
+            ed.WriteMessage(Job.Mode == JobMode.Data
+                ? $"\nJob {Job.ProjectId} is open for its data only: ADOPEN it and Attach or Load to see its log."
+                : "\nNo job open (ADOPEN).");
             return;
         }
         try

@@ -21,6 +21,12 @@ public enum JobMode
     /// selection and nothing of the drawing is replaced or recorded.
     /// </summary>
     Attached,
+
+    /// <summary>
+    /// As Attached, but nothing is ever written to the job: it only answers
+    /// what runs ask - its fabric, its quantities. No log line, no notes.
+    /// </summary>
+    Data,
 }
 
 /// <summary>
@@ -41,8 +47,11 @@ public static class Job
 
     public static bool IsOpen => Mode != JobMode.None && ProjectId.HasValue;
 
-    /// <summary>The project a free run takes its answers from: the attached job's.</summary>
-    public static int? AnswersFrom => Mode == JobMode.Attached ? ProjectId : null;
+    /// <summary>The project a free run takes its answers from: the attached job's, or the one data comes from.</summary>
+    public static int? AnswersFrom => Mode is JobMode.Attached or JobMode.Data ? ProjectId : null;
+
+    /// <summary>Whether the job may be written to - its log, its notes. Not when it only gives data.</summary>
+    public static bool Writable => IsOpen && Mode != JobMode.Data;
 
     /// <summary>The job's drawing last laid in, which the next run starts from.</summary>
     public static int? CurrentArtifact { get; set; }
@@ -98,6 +107,7 @@ public static class Job
         {
             JobMode.Loaded => $"Job {ProjectId}" + (At != null ? $" at {At}" : ", nothing drawn yet"),
             JobMode.Attached => $"Job {ProjectId} attached to your drawing",
+            JobMode.Data => $"Answers from job {ProjectId}, nothing written to it - ADRUN works on what you select",
             _ => "No job open - ADRUN works on what you select",
         };
         if (Paused == null) return job + ".";

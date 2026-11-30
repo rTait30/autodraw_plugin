@@ -325,8 +325,11 @@ public class RunCommands
                 ? $"\nGoing on with {chosen} on job {projectId} from step {start}..."
                 : $"\nRunning {chosen} on job {projectId}...");
 
+            // Nothing drawn and nothing to have drawn: nothing to send, or the
+            // server keeps the empty drawing as a change made in CAD.
+            string? sending = everything.Length > 0 || Job.CurrentArtifact.HasValue ? path : null;
             OperationResultDTO result = await OperationService.RunOnProject(
-                projectId, chosen, path, inputs, Job.CurrentArtifact, start);
+                projectId, chosen, sending, inputs, Job.CurrentArtifact, start);
             while (result.Error == "needs_input" && result.Inputs != null)
             {
                 // The drawing is kept with the first call; answers go without it.
