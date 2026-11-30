@@ -49,10 +49,16 @@ public class RunCommands
 
             // A new run: whatever was waiting is given up.
             Job.Paused = null;
+            // Started part way into a recipe (Part), it goes on as ADGO does:
+            // each item selected where the step is item by item, else the
+            // whole drawing.
+            bool part = chosen.Start > 1;
             if (Job.IsLoaded)
-                await OnJob(doc, Job.ProjectId!.Value, chosen.Name, chosen.Inputs, chosen.Start);
+                await OnJob(doc, Job.ProjectId!.Value, chosen.Name, chosen.Inputs, chosen.Start,
+                            select: part);
             else
-                await Free(doc, chosen.Name, chosen.Inputs, chosen.Start, null);
+                await Free(doc, chosen.Name, chosen.Inputs, chosen.Start, null,
+                           select: part && Job.AnswersFrom.HasValue);
         }
         catch (Exception ex)
         {
