@@ -169,6 +169,13 @@ internal static class Prompts
         return WithoutDecoration(db, candidates);
     }
 
+    /// <summary>Why a selection sent nothing: all of it was what never goes.</summary>
+    public static void SayNothingToSend(Editor ed)
+    {
+        ed.WriteMessage("\nNothing selected can be sent: the history pictures and AutoDraw's own "
+                        + "layers never go. Lay in the drawing to go on with first (ADBACK/ADFORWARD).");
+    }
+
     public static ObjectId[] WithoutDecoration(Database db, IEnumerable<ObjectId> candidates)
     {
         var decoration = new HashSet<string>(AutoDrawVisualizer.DecorationLayers,

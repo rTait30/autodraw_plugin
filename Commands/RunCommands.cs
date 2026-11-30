@@ -215,7 +215,8 @@ public class RunCommands
                     // on with is selected once, not item by item.
                     Prompts.SayStep(ed, result);
                     ObjectId[]? whole = Prompts.SelectToSend(ed, db);
-                    if (whole == null || whole.Length == 0) { ed.WriteMessage("\nCancelled."); return null; }
+                    if (whole == null) { ed.WriteMessage("\nCancelled."); return null; }
+                    if (whole.Length == 0) { Prompts.SayNothingToSend(ed); return null; }
                     using (doc.LockDocument())
                     {
                         OperationService.Export(db, new ObjectIdCollection(whole), path);
@@ -427,7 +428,8 @@ public class RunCommands
                     // with is selected once, and only that goes.
                     Prompts.SayStep(ed, result);
                     ObjectId[]? whole = Prompts.SelectToSend(ed, db);
-                    if (whole == null || whole.Length == 0) { ed.WriteMessage("\nCancelled."); return; }
+                    if (whole == null) { ed.WriteMessage("\nCancelled."); return; }
+                    if (whole.Length == 0) { Prompts.SayNothingToSend(ed); return; }
                     using (doc.LockDocument())
                     {
                         OperationService.Export(db, new ObjectIdCollection(whole), path);
