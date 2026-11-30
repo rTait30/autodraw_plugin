@@ -81,13 +81,10 @@ public static class Job
     /// <summary>The last run, with the answers it was given, for ADRUN Again.</summary>
     public static LastRun? Last { get; set; }
 
-    /// <summary>Whether ADRUN or ADGO is under way - the only time ADRUNSKIP means anything.</summary>
-    public static bool Running { get; set; }
-
     /// <summary>
-    /// The items the run under way leaves out (ADRUNSKIP), numbered from 0 as
-    /// the server numbers them; null for none. Sent with every request of the
-    /// run as `skip_items`, so a stop keeps them for ADGO.
+    /// The items the run under way leaves out - Enter at an item's selection -
+    /// numbered from 0 as the server numbers them; null for none. Sent with
+    /// every request of the run as `skip_items`, so a stop keeps them for ADGO.
     /// </summary>
     public static List<int>? RunSkip { get; set; }
 

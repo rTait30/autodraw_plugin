@@ -45,18 +45,10 @@ internal static class Prompts
             ed.WriteMessage($"\n  {i + 1}. {listed[i].Id}" + (listed[i].Kind == "recipe" ? "  (recipe)" : ""));
 
         string again = Job.Last != null ? $" <{Job.Last.Name}>" : "";
-        string typed;
-        while (true)
-        {
-            PromptResult said = ed.GetString(new PromptStringOptions(
-                $"\nNumber, names separated by commas, or [Again/Part]{again}: ") { AllowSpaces = true });
-            if (said.Status != PromptStatus.OK) return null;
-            typed = said.StringResult.Trim();
-            // AutoCAD reads a text prompt literally, so ADRUNSKIP typed here -
-            // with its apostrophe or without - is taken here, then asked again.
-            if (!typed.TrimStart('\'').Equals("ADRUNSKIP", StringComparison.OrdinalIgnoreCase)) break;
-            AskSkip(ed);
-        }
+        PromptResult said = ed.GetString(new PromptStringOptions(
+            $"\nNumber, names separated by commas, or [Again/Part]{again}: ") { AllowSpaces = true });
+        if (said.Status != PromptStatus.OK) return null;
+        string typed = said.StringResult.Trim();
 
         // Enter, or Again: the last run as it was, answers and all.
         if (typed.Length == 0 || typed.Equals("a", StringComparison.OrdinalIgnoreCase)
@@ -76,33 +68,6 @@ internal static class Prompts
         // As typed: the server cuts it into steps, which may carry answers in
         // brackets with commas of their own.
         return new Choice(typed, 1, new JObject());
-    }
-
-    /// <summary>
-    /// The items to leave out of the run under way (ADRUNSKIP): one number, or
-    /// several with commas, numbered as people see them; Enter for none. Kept
-    /// as `Job.RunSkip`, numbered from 0 as the server numbers items.
-    /// </summary>
-    public static void AskSkip(Editor ed)
-    {
-        PromptResult said = ed.GetString(new PromptStringOptions(
-            "\nItems to leave out of this run (2, or 2,4), or Enter for none: ") { AllowSpaces = true });
-        if (said.Status != PromptStatus.OK) return;
-        var skip = new List<int>();
-        foreach (string part in said.StringResult.Split(',', StringSplitOptions.RemoveEmptyEntries
-                                                             | StringSplitOptions.TrimEntries))
-        {
-            if (!int.TryParse(part, out int number) || number < 1)
-            {
-                ed.WriteMessage($"\n\"{part}\" is not an item number; nothing changed.");
-                return;
-            }
-            if (!skip.Contains(number - 1)) skip.Add(number - 1);
-        }
-        Job.RunSkip = skip;
-        ed.WriteMessage(skip.Count > 0
-            ? $"\nThis run leaves out item{(skip.Count == 1 ? "" : "s")} {string.Join(", ", skip.Select(n => n + 1))}."
-            : "\nThis run does every item.");
     }
 
     /// <summary>A recipe from the recipes alone, then the step to start at from its operations as they run.</summary>

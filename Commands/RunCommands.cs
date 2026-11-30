@@ -38,8 +38,7 @@ public class RunCommands
         Document doc = Application.DocumentManager.MdiActiveDocument;
         Editor ed = doc.Editor;
         if (!Prompts.LoggedIn(ed)) return;
-        // Every item, unless ADRUNSKIP is typed during this run.
-        Job.Running = true;
+        // Every item, unless one is left out at a selection during this run.
         Job.RunSkip = null;
         try
         {
@@ -59,31 +58,7 @@ public class RunCommands
         {
             ed.WriteMessage($"\nError: {ex.Message}");
         }
-        finally
-        {
-            Job.Running = false;
-        }
         JobView.Report(ed);
-    }
-
-    /// <summary>
-    /// Leave some of the job's items out of the run under way: typed at any of
-    /// ADRUN's or ADGO's prompts as 'ADRUNSKIP, then the items' numbers - one,
-    /// or several with commas (2,4). The run passes over them, keeping what is
-    /// drawn of them as it is, and the others keep their numbers; going on with
-    /// ADGO still leaves them out. Uncommon, so never asked: every item is done
-    /// unless this is typed. Enter clears it.
-    /// </summary>
-    [CommandMethod("ADRUNSKIP", CommandFlags.Transparent)]
-    public void RunSkip()
-    {
-        Editor ed = Application.DocumentManager.MdiActiveDocument.Editor;
-        if (!Job.Running)
-        {
-            ed.WriteMessage("\nADRUNSKIP is for the run under way: type 'ADRUNSKIP at one of ADRUN's or ADGO's prompts.");
-            return;
-        }
-        Prompts.AskSkip(ed);
     }
 
     /// <summary>
@@ -110,9 +85,10 @@ public class RunCommands
         }
         // Going on is not a run of its own: ADRUN Again stays what ADRUN ran.
         LastRun? last = Job.Last;
-        // What the run left out goes on with its answers; ADRUNSKIP changes it.
-        Job.Running = true;
-        Job.RunSkip = null;
+        // What the run left out stays left out; an item left out at a
+        // selection here joins it.
+        Job.RunSkip = paused.Inputs["skip_items"] is JArray left
+            ? left.Select(item => (int)item).ToList() : null;
         try
         {
             if (paused.ProjectId.HasValue)
@@ -136,10 +112,6 @@ public class RunCommands
         catch (Exception ex)
         {
             ed.WriteMessage($"\nError: {ex.Message}");
-        }
-        finally
-        {
-            Job.Running = false;
         }
         Job.Last = last;
         JobView.Report(ed);
@@ -314,10 +286,23 @@ public class RunCommands
     }
 
     /// <summary>
+    /// An item nothing was selected for: left out of the rest of the run, as
+    /// `Job.RunSkip`, which goes with every request as `skip_items` - so the
+    /// steps after, and ADGO going on from a stop, pass over it and keep what is
+    /// drawn of it as it is.
+    /// </summary>
+    private static void LeaveOut(Editor ed, int item, string label)
+    {
+        Job.RunSkip ??= new List<int>();
+        if (!Job.RunSkip.Contains(item)) Job.RunSkip.Add(item);
+        ed.WriteMessage($"\n{label} is left out of the rest of this run.");
+    }
+
+    /// <summary>
     /// Select the geometry of each of the job's items in turn, Enter to leave an
-    /// item out, each exported to a DXF of its own. Null when cancelled or when
-    /// nothing at all was selected. `picked` is everything selected, which the
-    /// result replaces.
+    /// item out of the rest of the run, each exported to a DXF of its own. Null
+    /// when cancelled or when nothing at all was selected. `picked` is
+    /// everything selected, which the result replaces.
     /// </summary>
     private static Dictionary<int, string>? SelectEachItem(Document doc,
                                                            List<SelectionItemDTO> items,
@@ -330,13 +315,14 @@ public class RunCommands
         picked = Array.Empty<ObjectId>();
         foreach (SelectionItemDTO item in items)
         {
-            // Left out of the run (ADRUNSKIP) after the server listed them.
+            // Left out earlier in the run: not asked again.
             if (Job.RunSkip?.Contains(item.Item) == true) continue;
+            string label = item.Label ?? $"item {item.Item + 1}";
             PromptSelectionResult chosen = ed.GetSelection(new PromptSelectionOptions
             {
-                MessageForAdding = $"\nSelect {item.Label ?? $"item {item.Item + 1}"}, or Enter to leave it out: ",
+                MessageForAdding = $"\nSelect {label}, or Enter to leave it out of the rest of this run: ",
             });
-            if (chosen.Status == PromptStatus.Error) continue;   // Enter: left out
+            if (chosen.Status == PromptStatus.Error) { LeaveOut(ed, item.Item, label); continue; }
             if (chosen.Status != PromptStatus.OK)
             {
                 foreach (string made in paths.Values) { try { File.Delete(made); } catch (IOException) { } }
@@ -344,7 +330,7 @@ public class RunCommands
             }
 
             ObjectId[] kept = Prompts.WithoutDecoration(db, chosen.Value.GetObjectIds());
-            if (kept.Length == 0) continue;
+            if (kept.Length == 0) { LeaveOut(ed, item.Item, label); continue; }
 
             string path = Path.Combine(Path.GetTempPath(), $"autodraw_item_{Guid.NewGuid():N}.dxf");
             using (doc.LockDocument())
