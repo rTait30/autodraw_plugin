@@ -49,13 +49,14 @@ public class RunCommands
 
             // A new run: whatever was waiting is given up.
             Job.Paused = null;
-            // Started part way into a recipe (Part), it goes on as ADGO does:
-            // each item selected where the step is item by item, else the
-            // whole drawing.
+            // Started part way into a recipe (Part): on a loaded job, the step
+            // is run again from the drawing it was last run on, the server's
+            // own, as a new branch; elsewhere it goes on as ADGO does - each
+            // item selected where the step is item by item, else the drawing.
             bool part = chosen.Start > 1;
             if (Job.IsLoaded)
                 await OnJob(doc, Job.ProjectId!.Value, chosen.Name, chosen.Inputs, chosen.Start,
-                            select: part, ask: part);
+                            rerun: part);
             else
                 await Free(doc, chosen.Name, chosen.Inputs, chosen.Start, null,
                            select: part && Job.AnswersFrom.HasValue);
@@ -363,11 +364,12 @@ public class RunCommands
     /// even where the recipe stops part way, held then as `Job.Paused`. Where
     /// the server asks (`needs_selection`, or always with `select`), each item
     /// is selected and goes as its own drawing, the rest of the drawing beside.
-    /// With `ask` (ADRUN Part), nothing is sent until the server says what to
-    /// select: each item, or the drawing to go on with, which alone goes.
+    /// With `rerun` (ADRUN Part), nothing is sent: the server goes back to the
+    /// drawing step `start` was last run on and runs from there, as a new
+    /// branch, and the result replaces this drawing.
     /// </summary>
     private static async Task OnJob(Document doc, int projectId, string chosen, JObject inputs, int start,
-                                    bool select = false, bool ask = false)
+                                    bool select = false, bool rerun = false)
     {
         Editor ed = doc.Editor;
         Database db = doc.Database;
@@ -389,10 +391,10 @@ public class RunCommands
 
             // Nothing drawn and nothing to have drawn: nothing to send, or the
             // server keeps the empty drawing as a change made in CAD.
-            string? sending = !ask && (everything.Length > 0 || Job.CurrentArtifact.HasValue)
+            string? sending = !rerun && (everything.Length > 0 || Job.CurrentArtifact.HasValue)
                 ? path : null;
             OperationResultDTO result = await OperationService.RunOnProject(
-                projectId, chosen, sending, inputs, Job.CurrentArtifact, start, null, select);
+                projectId, chosen, sending, inputs, Job.CurrentArtifact, start, null, select, rerun);
             while (true)
             {
                 if (result.Error == "needs_input" && result.Inputs != null)
@@ -421,22 +423,6 @@ public class RunCommands
                     }
                     result = await OperationService.RunOnProject(
                         projectId, chosen, path, inputs, Job.CurrentArtifact, start, itemPaths);
-                }
-                else if (result.Error == "needs_drawing" && ask)
-                {
-                    // The step works on the whole job: the drawing to go on
-                    // with is selected once, and only that goes.
-                    Prompts.SayStep(ed, result);
-                    ObjectId[]? whole = Prompts.SelectToSend(ed, db);
-                    if (whole == null) { ed.WriteMessage("\nCancelled."); return; }
-                    if (whole.Length == 0) { Prompts.SayNothingToSend(ed); return; }
-                    using (doc.LockDocument())
-                    {
-                        OperationService.Export(db, new ObjectIdCollection(whole), path);
-                    }
-                    ask = false;
-                    result = await OperationService.RunOnProject(
-                        projectId, chosen, path, inputs, Job.CurrentArtifact, start, null, select);
                 }
                 else break;
             }

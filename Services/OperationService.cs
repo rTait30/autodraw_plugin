@@ -150,12 +150,13 @@ public static class OperationService
     /// </summary>
     public static async Task<OperationResultDTO> RunOnProject(
         int projectId, string id, string? dxfPath, JObject inputs, int? baseArtifact, int start = 1,
-        IDictionary<int, string>? itemPaths = null, bool select = false)
+        IDictionary<int, string>? itemPaths = null, bool select = false, bool rerun = false)
     {
         var fields = LaidOut();
         fields["inputs"] = WithSkip(inputs).ToString(Formatting.None);
         fields["pause"] = Pause;
         if (select) fields["select"] = "1";
+        if (rerun) fields["rerun"] = "1";
         if (start > 1) fields["start"] = start.ToString();
         if (baseArtifact.HasValue) fields["base_artifact_id"] = baseArtifact.Value.ToString();
         string endpoint = $"/projects/{projectId}/operations/{Uri.EscapeDataString(id)}/runs";
