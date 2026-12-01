@@ -16,7 +16,7 @@ using Exception = System.Exception;
 namespace autodraw_plugin.Commands;
 
 /// <summary>
-/// ADRUN and ADGO: running the server's operations and recipes, and going on
+/// ADRUN and ADCONTINUE: running the server's operations and recipes, and going on
 /// with one that stopped for a person.
 ///
 /// Where a run goes depends only on the open job (ADOPEN):
@@ -28,7 +28,7 @@ namespace autodraw_plugin.Commands;
 ///   written in its log; with none, everything is asked and nothing kept.
 ///
 /// A recipe stops after a step marked for review, or after every operation
-/// (ADOPTIONS Pause Each), and ADGO goes on from there.
+/// (ADOPTIONS Pause Each), and ADCONTINUE goes on from there.
 /// </summary>
 public class RunCommands
 {
@@ -76,7 +76,7 @@ public class RunCommands
     /// there, it still waits at the same place, to be changed and gone on with
     /// again.
     /// </summary>
-    [CommandMethod("ADGO")]
+    [CommandMethod("ADCONTINUE")]
     public async void Go()
     {
         Document doc = Application.DocumentManager.MdiActiveDocument;
@@ -161,7 +161,7 @@ public class RunCommands
                 string ran = result.Ran is { Count: > 1 } ? string.Join(", ", result.Ran) : name;
                 string said = string.IsNullOrWhiteSpace(result.Notes) ? "" : ": " + result.Notes;
                 RunLogDTO log = await OperationService.AddNote(
-                    Job.ProjectId.Value, select ? $"[ADGO] {ran} on the items selected{said}"
+                    Job.ProjectId.Value, select ? $"[ADCONTINUE] {ran} on the items selected{said}"
                                                 : $"[ADRUN] {ran} on {sent.Length} entities{said}", null);
                 if (!string.IsNullOrEmpty(log.Error))
                     ed.WriteMessage($"\nNot written in the job's log: {log.Message ?? log.Error}");
@@ -295,7 +295,7 @@ public class RunCommands
     /// <summary>
     /// An item nothing was selected for: left out of the rest of the run, as
     /// `Job.RunSkip`, which goes with every request as `skip_items` - so the
-    /// steps after, and ADGO going on from a stop, pass over it and keep what is
+    /// steps after, and ADCONTINUE going on from a stop, pass over it and keep what is
     /// drawn of it as it is.
     /// </summary>
     private static void LeaveOut(Editor ed, int item, string label)

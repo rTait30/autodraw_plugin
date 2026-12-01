@@ -76,7 +76,7 @@ internal static class JobView
 
     /// <summary>
     /// A run that stopped part way is held, with what it needs to go on, until
-    /// the designer has looked and runs ADGO; one that ran through leaves
+    /// the designer has looked and runs ADCONTINUE; one that ran through leaves
     /// nothing waiting.
     /// </summary>
     public static void Hold(OperationResultDTO result, string chosen, JObject inputs, int? projectId)

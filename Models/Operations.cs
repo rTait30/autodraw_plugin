@@ -208,7 +208,7 @@ public class OperationResultDTO
     /// <summary>
     /// On a project's drawing: where a recipe stopped for a person on its run -
     /// a step-through, a review, or a save drawn up to MPanel - while the run is
-    /// still at that drawing. What ADGO goes on with after a restart.
+    /// still at that drawing. What ADCONTINUE goes on with after a restart.
     /// </summary>
     [JsonProperty("waiting")]
     public WaitingDTO? Waiting { get; set; }

@@ -12,7 +12,7 @@ public enum JobMode
 
     /// <summary>
     /// The job's own drawing is laid in, and runs are kept on its history -
-    /// a job the server draws. ADBACK, ADFORWARD and ADGO work along it.
+    /// a job the server draws. ADBACK, ADFORWARD and ADCONTINUE work along it.
     /// </summary>
     Loaded,
 
@@ -69,7 +69,7 @@ public static class Job
     public static Vector3d Shift { get; set; } = new Vector3d();
 
     /// <summary>
-    /// The run stopped for a person, which ADGO goes on with; null when none
+    /// The run stopped for a person, which ADCONTINUE goes on with; null when none
     /// is. A free run's stop lives only here, since the server keeps nothing
     /// of a free run; a job's comes back from the server whenever it is laid in.
     /// </summary>
@@ -84,7 +84,7 @@ public static class Job
     /// <summary>
     /// The items the run under way leaves out - Enter at an item's selection -
     /// numbered from 0 as the server numbers them; null for none. Sent with
-    /// every request of the run as `skip_items`, so a stop keeps them for ADGO.
+    /// every request of the run as `skip_items`, so a stop keeps them for ADCONTINUE.
     /// </summary>
     public static List<int>? RunSkip { get; set; }
 
@@ -131,12 +131,12 @@ public static class Job
         if (Paused == null) return job + ".";
         string next = Paused.ProjectId.HasValue && !IsLoaded
             ? $"ADOPEN {Paused.ProjectId} to go on with it"
-            : "ADGO to go on";
+            : "ADCONTINUE to go on";
         return $"{job}. {Paused.Name} waits at step {Paused.Next}: {next}.";
     }
 }
 
-/// <summary>A run stopped for a person, as ADGO sends it on.</summary>
+/// <summary>A run stopped for a person, as ADCONTINUE sends it on.</summary>
 public class PausedRun
 {
     /// <summary>The job it ran on, or null for a free run.</summary>

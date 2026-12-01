@@ -102,7 +102,7 @@ public static class OperationService
     /// <summary>
     /// The answers, with the items the run leaves out (Enter at a selection) as
     /// `skip_items`. Written into the answers themselves, which a stop keeps,
-    /// so ADGO goes on leaving them out.
+    /// so ADCONTINUE goes on leaving them out.
     /// </summary>
     private static JObject WithSkip(JObject inputs)
     {

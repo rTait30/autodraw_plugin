@@ -24,7 +24,7 @@ ways to work, and `ADSTATUS` always says which one you are in:
 | **Loaded** | A job the server draws | The job's own drawing is laid in; every run is kept on its history, so you can step back and forward, and pick up where it stopped another day. |
 
 Every command ends with one line saying where things stand and what to do
-next, e.g. `Job 124 at draw_work_points@1. shadesail waits at step 3: ADGO to go on.`
+next, e.g. `Job 124 at draw_work_points@1. shadesail waits at step 3: ADCONTINUE to go on.`
 
 ## Commands
 
@@ -34,7 +34,7 @@ next, e.g. `Job 124 at draw_work_points@1. shadesail waits at step 3: ADGO to go
 | `ADOPEN` | Open a job by number - **Load** its drawing, **Attach** it to yours, or take its **Data** only. Enter closes it. |
 | `ADSTATUS` | Who you are, the job, what is waiting, the options in force. |
 | `ADRUN` | Run an operation or recipe: by number, by name, or several names separated by commas. **Again** (or Enter) repeats the last run with the same answers; **Part** runs a recipe from a chosen step. With a job loaded it goes back to the drawing that step was last run on, runs from there and lays in the result - a new branch, the old work kept in the history (ADBACK/ADFORWARD). Attached or free, it runs on what you select (Enter for the whole drawing), from that step. |
-| `ADGO` | Carry on with a recipe that stopped for you. With a job open you select each item in turn, with whatever you added to it (Enter leaves an item out of the rest of the run: every step after passes over it, and ADGO goes on leaving it out, so it is never nested) - or, where the next step works on the whole job (after `suggest_nest`), the drawing once - nothing new joins an item unless you select it for that item. ADRUN asks the same whenever something you drew belongs to no item. |
+| `ADCONTINUE` | Carry on with a recipe that stopped for you. With a job open you select each item in turn, with whatever you added to it (Enter leaves an item out of the rest of the run: every step after passes over it, and ADCONTINUE goes on leaving it out, so it is never nested) - or, where the next step works on the whole job (after `suggest_nest`), the drawing once - nothing new joins an item unless you select it for that item. ADRUN asks the same whenever something you drew belongs to no item. |
 | `ADBACK` / `ADFORWARD` | Step along a loaded job's history, an operation at a time. |
 | `ADNOTE` | Write a note in the job's log, for the job or one item. |
 | `ADLOG` | Read the job's log: what each operation did and said, and people's notes. |
@@ -82,9 +82,9 @@ ADOPTIONS  Pause → Each
 ADOPEN     124   → Load          (saving the job already drew it up to MPanel:
                                   "shadesail stopped after step 2 of 24: Relax the mesh ...")
   ...model and flatten the sails in MPanel...
-ADGO                             → runs sail_shape, stops after it
-ADGO                             → next operation ... close AutoCAD whenever
-ADOPEN     124   → Load          → it says where it waits; ADGO carries on
+ADCONTINUE                             → runs sail_shape, stops after it
+ADCONTINUE                             → next operation ... close AutoCAD whenever
+ADOPEN     124   → Load          → it says where it waits; ADCONTINUE carries on
 ```
 
 **Going back and noting why**

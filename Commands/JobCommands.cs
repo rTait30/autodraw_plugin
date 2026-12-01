@@ -22,7 +22,7 @@ public class JobCommands
     /// Open a job by its number, or Enter to close the one open.
     ///
     /// Load lays the job's own drawing in, replacing the drawing - for a job
-    /// the server draws, whose history ADBACK, ADFORWARD and ADGO then work
+    /// the server draws, whose history ADBACK, ADFORWARD and ADCONTINUE then work
     /// along, and which says if a run waits on a person. Attach leaves the
     /// drawing as it is: the job only answers what runs ask and keeps the log
     /// - for a job drawn by hand that wants an operation here and there.

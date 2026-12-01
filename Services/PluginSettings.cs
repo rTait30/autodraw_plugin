@@ -57,7 +57,7 @@ public class PluginSettings
 
     /// <summary>
     /// A recipe run with ADRUN stops after every operation (`pause=each`), for
-    /// the designer to look and ADGO, instead of only after a step
+    /// the designer to look and ADCONTINUE, instead of only after a step
     /// marked for review (`pause=reviews`). Free runs and project runs alike.
     /// </summary>
     public bool StepThrough { get; set; }
