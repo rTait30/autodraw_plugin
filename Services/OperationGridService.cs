@@ -14,7 +14,8 @@ namespace autodraw_plugin.Services;
 ///
 /// - A loaded job, Layout Stack: the drawing as it stood after each operation,
 ///   one per operation, in order, leading up to the live drawing - to its left
-///   (Direction Right) or above it (Down) - each captioned with the operation.
+///   (Direction Right) or above it (Down) - each captioned with the operation,
+///   and each item in a lane of its own through all of them.
 /// - A loaded job, Layout Grid: what each operation drew, a cell per item.
 /// - A free run, Stack: the states along the run between what was sent and
 ///   the result (LayBeside).
@@ -64,16 +65,67 @@ public static class OperationGridService
     {
         public List<ObjectId> Ids { get; init; } = new();
         public Extents3d Box { get; set; }
+
+        // Each entity's item lane, read off its stamp before the stamp went
+        // (then settled by Assign).
+        public Dictionary<ObjectId, int> Lanes { get; init; } = new();
+
+        // Its items nested together on the fabric: laid whole, never in lanes.
+        public bool Nested { get; set; }
+    }
+
+    // The lane of everything that is no one item's: job-wide, or unstamped.
+    private const int JobLane = int.MinValue;
+
+    // Work stamped for several items at once (`items:=`) - the nest's fabric.
+    private const int ManyLane = int.MaxValue;
+
+    // Between one item's lane and the next, in Stack.
+    private const double ItemGapMm = 1000.0;
+
+    /// <summary>
+    /// Where a loaded job's live drawing was moved to, item by item, in Stack:
+    /// each lane's band across the Direction (x running Down, y running Right)
+    /// as it is on screen, and how far that lane was moved. Every export takes
+    /// an entity back by its own lane's move, so the server only ever sees the
+    /// drawing where it made it.
+    /// </summary>
+    public sealed class Placement
+    {
+        public bool Down { get; init; }
+        public Dictionary<int, (double lo, double hi, Vector3d shift)> Lanes { get; init; } = new();
+
+        public static Placement None => new();
+
+        public bool IsZero => Lanes.Values.All(lane => lane.shift.IsZeroLength());
+
+        /// <summary>
+        /// How far an entity was moved: its item's lane, or - no one item's,
+        /// or drawn here since - the lane it lies in on screen, which is the
+        /// one it was laid in.
+        /// </summary>
+        public Vector3d Of(Entity entity)
+        {
+            if (Lanes.Count == 0) return new Vector3d();
+            int lane = LaneOf(entity);
+            if (lane != JobLane && lane != ManyLane && Lanes.TryGetValue(lane, out var known)) return known.shift;
+            Extents3d? box = Bounds(entity);
+            if (!box.HasValue) return Lanes.TryGetValue(JobLane, out var job) ? job.shift : new Vector3d();
+            double at = Down ? (box.Value.MinPoint.X + box.Value.MaxPoint.X) / 2
+                             : (box.Value.MinPoint.Y + box.Value.MaxPoint.Y) / 2;
+            return Lanes.Values.OrderBy(l => at < l.lo ? l.lo - at : at > l.hi ? at - l.hi : 0.0)
+                        .First().shift;
+        }
     }
 
     /// <summary>
     /// Lay a loaded job's history out, replacing the pictures there were.
     /// Nothing without states. Returns how far the live drawing was moved to
-    /// sit after them (zero in the grid, which leaves it where it was made).
+    /// sit after them (none in the grid, which leaves it where it was made).
     /// The caller holds the document lock.
     /// </summary>
-    public static Vector3d Lay(Document doc, List<OperationStateDTO>? states, string direction,
-                               bool byItem, int? current)
+    public static Placement Lay(Document doc, List<OperationStateDTO>? states, string direction,
+                                bool byItem, int? current)
     {
         Database db = doc.Database;
         using (Transaction tr = db.TransactionManager.StartTransaction())
@@ -85,7 +137,7 @@ public static class OperationGridService
         // Only operations: a change made in CAD is kept in the history and the
         // log, but is no operation to show - the next one shows what came of it.
         states = states?.Where(state => state.Source == "operation" && state.Operation != null).ToList();
-        if (states == null || states.Count == 0) return new Vector3d();
+        if (states == null || states.Count == 0) return Placement.None;
 
         // An operation is its rows by item, all but the last partial.
         var operations = new List<(string label, List<OperationStateDTO> rows)>();
@@ -102,7 +154,7 @@ public static class OperationGridService
         if (byItem)
         {
             LayGrid(db, operations, direction);
-            return new Vector3d();
+            return Placement.None;
         }
         return LayStack(db, operations, direction, current);
     }
@@ -112,15 +164,29 @@ public static class OperationGridService
     /// the first, whose top-left is put at the origin, each after the one
     /// before (to the right, tops level, or down, left edges level), and the
     /// live drawing - the state after the newest, captioned as it - after the
-    /// last. So a state stays where it was put as operations are added after
-    /// it, and only the live drawing moves on. Returns how far it moved.
+    /// last.
+    ///
+    /// Within every state each item has a lane of its own, across the
+    /// Direction - side by side running Down, one under another running
+    /// Right - the job-wide work first. A lane is as wide as its item is at
+    /// its widest in any state, the live drawing included, and a gap clear of
+    /// the next, so items never overlap and an item stays in one line through
+    /// the whole history. All of it is laid again on every lay-in, so an item
+    /// grown by a later operation moves the earlier states too. Returns where
+    /// the live drawing's lanes went.
     /// </summary>
-    private static Vector3d LayStack(Database db, List<(string label, List<OperationStateDTO> rows)> operations,
-                                     string direction, int? current)
+    private static Placement LayStack(Database db, List<(string label, List<OperationStateDTO> rows)> operations,
+                                      string direction, int? current)
     {
         bool down = string.Equals(direction, "Down", StringComparison.OrdinalIgnoreCase);
         List<ObjectId> liveIds = LiveIds(db);
-        Extents3d? live = Live(db);
+        var liveLanes = new Dictionary<ObjectId, int>();
+        using (Transaction tr = db.TransactionManager.StartTransaction())
+        {
+            foreach (ObjectId id in liveIds)
+                liveLanes[id] = LaneOf((Entity)tr.GetObject(id, OpenMode.ForRead));
+            tr.Commit();
+        }
 
         // The newest is the drawing in hand already: captioned, not drawn twice.
         string? now = null;
@@ -138,11 +204,12 @@ public static class OperationGridService
             if (picture != null) pictures.Add((picture, label));
         }
 
-        if (pictures.Count == 0 && !live.HasValue) return new Vector3d();
+        var live = new Picture { Ids = liveIds, Lanes = liveLanes };
+        if (pictures.Count == 0 && liveIds.Count == 0) return Placement.None;
         const double text = CaptionMm;
 
         // The first's top-left to the origin; each after the last placed, by a
-        // gap of those two alone, so nothing placed moves for what comes after.
+        // gap of those two alone.
         Vector3d Place(Extents3d? last, Extents3d box) => last is not Extents3d before
             ? new Vector3d(-box.MinPoint.X, -box.MaxPoint.Y, 0)
             : down ? new Vector3d(before.MinPoint.X - box.MinPoint.X,
@@ -150,35 +217,120 @@ public static class OperationGridService
                    : new Vector3d(before.MaxPoint.X + Gap(before, box) - box.MinPoint.X,
                                   before.MaxPoint.Y - box.MaxPoint.Y, 0);
 
-        Vector3d shift = new Vector3d();
+        var placement = new Placement { Down = down };
         using (Transaction tr = db.TransactionManager.StartTransaction())
         {
             AutoDrawVisualizer.EnsureLayer(tr, db, AutoDrawVisualizer.CaptionLayer);
             BlockTableRecord ms = Modelspace(tr, db, OpenMode.ForWrite);
 
+            // Each state's entities settled into lanes: a nested state is laid
+            // whole; otherwise what carries no item of its own goes with the
+            // item it lies inside - a panel number with its panel - and
+            // anything else with the job.
+            void Assign(Picture picture)
+            {
+                picture.Nested = picture.Lanes.Values.Contains(ManyLane);
+                if (picture.Nested) return;
+                var items = new Dictionary<int, Extents3d>();
+                foreach (var (id, lane) in picture.Lanes)
+                {
+                    if (lane == JobLane) continue;
+                    Extents3d? wider = Grow(items.TryGetValue(lane, out var had) ? had : null,
+                                            Bounds((Entity)tr.GetObject(id, OpenMode.ForRead)));
+                    if (wider.HasValue) items[lane] = wider.Value;
+                }
+                foreach (ObjectId id in picture.Ids)
+                {
+                    if (picture.Lanes.TryGetValue(id, out int lane) && lane != JobLane) continue;
+                    picture.Lanes[id] = JobLane;
+                    if (Bounds((Entity)tr.GetObject(id, OpenMode.ForRead)) is not Extents3d own) continue;
+                    double x = (own.MinPoint.X + own.MaxPoint.X) / 2, y = (own.MinPoint.Y + own.MaxPoint.Y) / 2;
+                    foreach (var (item, cell) in items.OrderBy(pair => Area(pair.Value)))
+                        if (x >= cell.MinPoint.X && x <= cell.MaxPoint.X && y >= cell.MinPoint.Y && y <= cell.MaxPoint.Y)
+                        {
+                            picture.Lanes[id] = item;
+                            break;
+                        }
+                }
+            }
+            foreach (Picture picture in pictures.Select(p => p.picture).Append(live)) Assign(picture);
+
+            // Each lane's extent over every state laid in lanes, where the
+            // server made it.
+            var extent = new Dictionary<int, Extents3d>();
+            foreach (Picture picture in pictures.Select(p => p.picture).Append(live).Where(p => !p.Nested))
+                foreach (ObjectId id in picture.Ids)
+                {
+                    int lane = picture.Lanes.TryGetValue(id, out int l) ? l : JobLane;
+                    Extents3d? wider = Grow(extent.TryGetValue(lane, out var had) ? had : null,
+                                            Bounds((Entity)tr.GetObject(id, OpenMode.ForRead)));
+                    if (wider.HasValue) extent[lane] = wider.Value;
+                }
+
+            // The lanes one after another across the Direction, each squared
+            // to the same edge along it: tops level running Down, left edges
+            // level running Right.
+            var laneShift = new Dictionary<int, Vector3d>();
+            double cursor = 0.0;
+            foreach (var (lane, span) in extent.OrderBy(pair => pair.Key))
+            {
+                if (down)
+                {
+                    laneShift[lane] = new Vector3d(cursor - span.MinPoint.X, -span.MaxPoint.Y, 0);
+                    cursor += span.MaxPoint.X - span.MinPoint.X + ItemGapMm;
+                }
+                else
+                {
+                    laneShift[lane] = new Vector3d(-span.MinPoint.X, cursor - span.MaxPoint.Y, 0);
+                    cursor -= span.MaxPoint.Y - span.MinPoint.Y + ItemGapMm;
+                }
+            }
+
+            // A state's entities each into their lane; its box as it is then.
+            Extents3d? Spread(Picture picture)
+            {
+                Extents3d? drawn = null;
+                foreach (ObjectId id in picture.Ids)
+                {
+                    var ent = (Entity)tr.GetObject(id, OpenMode.ForWrite);
+                    int lane = picture.Lanes.TryGetValue(id, out int l) ? l : JobLane;
+                    if (!picture.Nested && laneShift.TryGetValue(lane, out Vector3d by) && !by.IsZeroLength())
+                        ent.TransformBy(Matrix3d.Displacement(by));
+                    drawn = Grow(drawn, Bounds(ent));
+                }
+                return drawn;
+            }
+
             Extents3d? last = null;
             foreach (var (picture, label) in pictures)
             {
+                if (Spread(picture) is not Extents3d spread) continue;
+                picture.Box = spread;
                 Move(tr, picture, Place(last, picture.Box));
                 Caption(tr, ms, new Point3d(picture.Box.MinPoint.X, picture.Box.MaxPoint.Y + text, 0), label, text);
                 last = picture.Box;
             }
-            if (live is Extents3d box)
+            if (Spread(live) is Extents3d box)
             {
-                shift = Place(last, box);
-                if (!shift.IsZeroLength())
-                {
-                    Matrix3d move = Matrix3d.Displacement(shift);
-                    foreach (ObjectId id in liveIds)
-                        ((Entity)tr.GetObject(id, OpenMode.ForWrite)).TransformBy(move);
-                }
+                Vector3d shift = Place(last, box);
+                live.Box = box;
+                Move(tr, live, shift);
                 if (now != null)
-                    Caption(tr, ms, new Point3d(box.MinPoint.X + shift.X, box.MaxPoint.Y + shift.Y + text, 0),
-                            now, text);
+                    Caption(tr, ms, new Point3d(live.Box.MinPoint.X, live.Box.MaxPoint.Y + text, 0), now, text);
+                if (live.Nested)
+                    placement.Lanes[JobLane] = (double.MinValue, double.MaxValue, shift);
+                else
+                    foreach (var (lane, at) in extent)
+                    {
+                        Vector3d moved = laneShift[lane] + shift;
+                        placement.Lanes[lane] = down
+                            ? (at.MinPoint.X + moved.X, at.MaxPoint.X + moved.X, moved)
+                            : (at.MinPoint.Y + moved.Y, at.MaxPoint.Y + moved.Y, moved);
+                    }
             }
             tr.Commit();
         }
-        return shift;
+        return placement;
     }
 
     /// <summary>
@@ -335,11 +487,13 @@ public static class OperationGridService
         {
             EnsureApp(tr, db);
             var ids = new List<ObjectId>();
+            var lanes = new Dictionary<ObjectId, int>();
             Extents3d? box = null;
             foreach (ObjectId id in Modelspace(tr, db, OpenMode.ForRead))
             {
                 if (before.Contains(id)) continue;
                 var ent = (Entity)tr.GetObject(id, OpenMode.ForWrite);
+                lanes[id] = LaneOf(ent);
                 // Naming an application alone removes its data.
                 if (ent.GetXDataForApplication("AUTODRAW") != null)
                     ent.XData = new ResultBuffer(new TypedValue((int)DxfCode.ExtendedDataRegAppName, "AUTODRAW"));
@@ -349,9 +503,37 @@ public static class OperationGridService
                 box = Grow(box, ent.Bounds);
             }
             tr.Commit();
-            if (ids.Count == 0 || !box.HasValue) return ids.Count == 0 ? null : new Picture { Ids = ids };
-            return new Picture { Ids = ids, Box = box.Value };
+            if (ids.Count == 0 || !box.HasValue) return ids.Count == 0 ? null : new Picture { Ids = ids, Lanes = lanes };
+            return new Picture { Ids = ids, Box = box.Value, Lanes = lanes };
         }
+    }
+
+    /// <summary>
+    /// The item an entity is drawn for, off its AUTODRAW stamp (`item:=3`);
+    /// `ManyLane` for work stamped for several (`items:=[...]`, the nest's
+    /// fabric); the job's lane for anything else.
+    /// </summary>
+    private static int LaneOf(Entity entity)
+    {
+        using ResultBuffer? stamp = entity.GetXDataForApplication("AUTODRAW");
+        if (stamp == null) return JobLane;
+        foreach (TypedValue value in stamp)
+        {
+            if (value.Value is not string pair) continue;
+            if (pair.StartsWith("item:=", StringComparison.Ordinal) && int.TryParse(pair.Substring(6), out int item))
+                return item;
+            if (pair.StartsWith("items:=", StringComparison.Ordinal)) return ManyLane;
+        }
+        return JobLane;
+    }
+
+    private static double Area(Extents3d box) =>
+        (box.MaxPoint.X - box.MinPoint.X) * (box.MaxPoint.Y - box.MinPoint.Y);
+
+    private static Extents3d? Bounds(Entity entity)
+    {
+        try { return entity.Bounds; }
+        catch (Autodesk.AutoCAD.Runtime.Exception) { return null; }
     }
 
     private static void Move(Transaction tr, Picture picture, Vector3d move)

@@ -349,15 +349,18 @@ public static class OperationService
                 db.WblockCloneObjects(ids, destOwner, new IdMapping(), DuplicateRecordCloning.Replace, false);
 
                 // A loaded job's drawing laid after its history was moved
-                // there; it goes back where the server made it.
-                if (!Job.Shift.IsZeroLength())
+                // there, item by item; each goes back where the server made it.
+                if (!Job.Shift.IsZero)
                 {
-                    Matrix3d back = Matrix3d.Displacement(-Job.Shift);
                     using (Transaction tr = dest.TransactionManager.StartTransaction())
                     {
                         var ms = (BlockTableRecord)tr.GetObject(destOwner, OpenMode.ForRead);
                         foreach (ObjectId id in ms)
-                            ((Entity)tr.GetObject(id, OpenMode.ForWrite)).TransformBy(back);
+                        {
+                            var ent = (Entity)tr.GetObject(id, OpenMode.ForWrite);
+                            Vector3d moved = Job.Shift.Of(ent);
+                            if (!moved.IsZeroLength()) ent.TransformBy(Matrix3d.Displacement(-moved));
+                        }
                         tr.Commit();
                     }
                 }

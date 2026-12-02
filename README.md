@@ -50,7 +50,10 @@ next, e.g. `Job 124 at draw_work_points@1. shadesail waits at step 3: ADCONTINUE
   `Stack`: it is drawn beside it; and a loaded job shows the drawing as it
   stood after each operation, one by one in order, leading up to the live
   drawing (to its left, or above it running Down), each labelled with the
-  operation. `Grid`: what each operation drew, with each item in a lane of
+  operation. Within every state each item has its own lane - side by side
+  running Down, one under another running Right - as wide as the item is at
+  its widest anywhere in the history, with a 1 m gap, so items never overlap
+  and each stays in one line through every state. `Grid`: what each operation drew, with each item in a lane of
   its own. These pictures are plain geometry on the layers it was drawn on -
   no blocks - and are never sent back; changes made in CAD are kept in the
   history and the log but not drawn as pictures.

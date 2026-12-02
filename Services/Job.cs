@@ -61,12 +61,12 @@ public static class Job
     public static string? At { get; set; }
 
     /// <summary>
-    /// How far the laid-in drawing was moved from where the server made it, to
-    /// sit after its history (Layout Stack, OperationGridService.Lay). Every
-    /// export moves it back by this, so the server only ever sees the drawing
-    /// where it made it. Zero when nothing was moved.
+    /// How far the laid-in drawing was moved from where the server made it, item
+    /// by item, to sit after its history in lanes (Layout Stack,
+    /// OperationGridService.Lay). Every export moves each entity back by its
+    /// lane's move, so the server only ever sees the drawing where it made it.
     /// </summary>
-    public static Vector3d Shift { get; set; } = new Vector3d();
+    public static OperationGridService.Placement Shift { get; set; } = OperationGridService.Placement.None;
 
     /// <summary>
     /// The run stopped for a person, which ADCONTINUE goes on with; null when none
@@ -101,7 +101,7 @@ public static class Job
         Mode = JobMode.None;
         CurrentArtifact = null;
         At = null;
-        Shift = new Vector3d();
+        Shift = OperationGridService.Placement.None;
         Items = new List<int>();
         // A free run waiting stays: it is not the job's.
         if (Paused?.ProjectId != null) Paused = null;
@@ -113,7 +113,7 @@ public static class Job
         if (ProjectId != projectId) return;
         CurrentArtifact = null;
         At = null;
-        Shift = new Vector3d();
+        Shift = OperationGridService.Placement.None;
         if (Mode == JobMode.Loaded) Mode = JobMode.Attached;
         if (Paused?.ProjectId == projectId) Paused = null;
     }

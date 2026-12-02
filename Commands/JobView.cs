@@ -50,7 +50,7 @@ internal static class JobView
                 ? OperationGridService.Lay(doc, drawn.States, PluginSettings.Current.Direction,
                                            byItem: PluginSettings.Current.OperationsGrid,
                                            current: drawn.ArtifactId)
-                : new Autodesk.AutoCAD.Geometry.Vector3d();
+                : OperationGridService.Placement.None;
         }
         doc.Editor.Regen();
 
