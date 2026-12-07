@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using Autodesk.AutoCAD.ApplicationServices;
 using Autodesk.AutoCAD.DatabaseServices;
@@ -149,6 +150,8 @@ public class JobCommands
         }
 
         if (Job.Paused?.ProjectId == projectId) Job.Paused = null;
+        // The states kept whole go for the same reason the pictures do: ids are reused.
+        DrawingCache.Forget(projectId);
         // The pictures carry no job in their names, so they go whenever this
         // drawing may be holding this job: it is the one open, or none is.
         if (open == null || open == projectId)
@@ -196,13 +199,7 @@ public class JobCommands
     }
 
     [CommandMethod("ADBACK")]
-    public async void Back() => await Along(false);
-
-    [CommandMethod("ADFORWARD")]
-    public async void Forward() => await Along(true);
-
-    /// <summary>Back along the loaded job's history, or forward again - an operation at a time.</summary>
-    private static async Task Along(bool forward)
+    public async void Back()
     {
         Document doc = Application.DocumentManager.MdiActiveDocument;
         Editor ed = doc.Editor;
@@ -213,15 +210,178 @@ public class JobCommands
         }
         try
         {
-            OperationResultDTO moved = await OperationService.Step(Job.ProjectId!.Value, forward);
-            if (!string.IsNullOrEmpty(moved.Error)) ed.WriteMessage($"\n{moved.Message ?? moved.Error}");
-            if (moved.Drawing != null) JobView.LayIn(doc, moved);
+            int projectId = Job.ProjectId!.Value;
+            // Enter for one operation; else a number from ADLOG or an
+            // operation's name, its newest run before the drawing now.
+            PromptResult asked = ed.GetString(new PromptStringOptions(
+                "\nBack to (ADLOG number or operation name), or Enter for one operation: ")
+            { AllowSpaces = false });
+            if (asked.Status != PromptStatus.OK) return;
+            string typed = asked.StringResult.Trim();
+            int? to = typed.Length > 0 ? await LogEntry(projectId, typed, ed) : JobView.OneBack();
+            if (typed.Length > 0 && to == null) return;
+
+            // Laid in from what is kept first, and only then is the server
+            // told; with something needed not kept, the server is asked first.
+            int? from = Job.CurrentArtifact;
+            OperationResultDTO? kept = to.HasValue ? JobView.FromCache(to.Value) : null;
+            if (kept == null)
+            {
+                await Moved(doc, await OperationService.Step(projectId, false, to));
+                return;
+            }
+            TempTiming.Start();
+            JobView.LayIn(doc, kept);
+            OperationResultDTO moved = await OperationService.Step(projectId, false, to, from, timed: false);
+            if (!string.IsNullOrEmpty(moved.Error))
+            {
+                // Moved on elsewhere, or refused: lay the job in where it is.
+                ed.WriteMessage($"\n{moved.Message ?? moved.Error} Laying the job in where it is.");
+                await Moved(doc, await OperationService.ProjectDrawing(projectId));
+                return;
+            }
+            // What was laid in from the cache is what the server has: only
+            // what it says of the job is taken. Otherwise its reply is laid in.
+            if (moved.ArtifactId == to && moved.DrawingHeld && (moved.States ?? new()).All(state => state.Held))
+                JobView.Adopt(moved);
+            else
+                JobView.LayIn(doc, moved);
         }
         catch (Exception ex)
         {
             ed.WriteMessage($"\nError: {ex.Message}");
         }
-        JobView.Report(ed);
+        finally
+        {
+            JobView.Report(ed);
+        }
+    }
+
+    /// <summary>
+    /// Forward along the loaded job's history. The ways on are asked first -
+    /// metadata only - and where there are several, which one; where the way
+    /// chosen runs on further, one operation or to its end. Only then is it
+    /// laid in, the states not kept downloaded.
+    /// </summary>
+    [CommandMethod("ADFORWARD")]
+    public async void Forward()
+    {
+        Document doc = Application.DocumentManager.MdiActiveDocument;
+        Editor ed = doc.Editor;
+        if (!Job.IsLoaded)
+        {
+            ed.WriteMessage("\nNo job loaded: ADOPEN a job and Load it to move along its history.");
+            return;
+        }
+        try
+        {
+            int projectId = Job.ProjectId!.Value;
+            OperationResultDTO next = await OperationService.Next(projectId);
+            if (!string.IsNullOrEmpty(next.Error)) { ed.WriteMessage($"\n{next.Message ?? next.Error}"); return; }
+            if (next.ArtifactId != Job.CurrentArtifact)
+            {
+                ed.WriteMessage($"\nJob {projectId} has moved on elsewhere: ADOPEN it and Load it to see where it is.");
+                return;
+            }
+            List<WayOnDTO> ways = next.WaysOn ?? new List<WayOnDTO>();
+            Job.WaysOn = ways;
+            if (ways.Count == 0)
+            {
+                ed.WriteMessage("\nNothing further: this is the newest drawing on its branch.");
+                return;
+            }
+
+            WayOnDTO chosen = ways[0];
+            if (ways.Count > 1)
+            {
+                ed.WriteMessage($"\n{ways.Count} ways on from here, newest first:");
+                for (int i = 0; i < ways.Count; i++)
+                    ed.WriteMessage($"\n  {i + 1}. {WayOn(ways[i])}");
+                var which = new PromptIntegerOptions($"\nWhich way on (1 to {ways.Count})")
+                {
+                    AllowNone = true,
+                    AllowNegative = false,
+                    AllowZero = false,
+                    LowerLimit = 1,
+                    UpperLimit = ways.Count,
+                    DefaultValue = 1,
+                    UseDefaultValue = true,
+                };
+                PromptIntegerResult said = ed.GetInteger(which);
+                if (said.Status != PromptStatus.OK) return;
+                chosen = ways[said.Value - 1];
+            }
+
+            int to = chosen.ArtifactId;
+            if (chosen.Ahead > 1)
+            {
+                string? how = Prompts.AskKeyword(ed,
+                    $"One operation on, or to the end of that branch ({chosen.Ahead} on, at {Bare(chosen.TipOperation)})",
+                    "Step", "Step", "End");
+                if (how == null) return;
+                if (how == "End") to = chosen.TipArtifactId;
+            }
+            await Moved(doc, await OperationService.Step(projectId, true, to, Job.CurrentArtifact));
+        }
+        catch (Exception ex)
+        {
+            ed.WriteMessage($"\nError: {ex.Message}");
+        }
+        finally
+        {
+            JobView.Report(ed);
+        }
+    }
+
+    /// <summary>A reply moving the job laid in, or what refused it said.</summary>
+    private static Task Moved(Document doc, OperationResultDTO moved)
+    {
+        if (!string.IsNullOrEmpty(moved.Error)) doc.Editor.WriteMessage($"\n{moved.Message ?? moved.Error}");
+        if (moved.Drawing != null || moved.DrawingHeld) JobView.LayIn(doc, moved);
+        return Task.CompletedTask;
+    }
+
+    /// <summary>One way on, as it is listed to choose from.</summary>
+    private static string WayOn(WayOnDTO way)
+    {
+        string what = way.Source == "submitted" ? "changed in CAD" : Bare(way.Operation);
+        string recipe = way.Recipe != null ? $" ({way.Recipe})" : "";
+        string ahead = way.Ahead > 1 ? $", {way.Ahead} operations on to {Bare(way.TipOperation)}" : "";
+        return $"{what}{recipe}{Prompts.When(way.CreatedAt)}{ahead}";
+    }
+
+    private static string Bare(string? operation) => (operation ?? "?").Split('@')[0];
+
+    /// <summary>
+    /// The drawing an ADLOG entry stands for: by its number as ADLOG prints it,
+    /// or the newest run of an operation by name - before the drawing now.
+    /// Null, having said why, where there is none.
+    /// </summary>
+    private static async Task<int?> LogEntry(int projectId, string typed, Editor ed)
+    {
+        RunLogDTO log = await OperationService.Log(projectId);
+        if (!string.IsNullOrEmpty(log.Error)) { ed.WriteMessage($"\n{log.Message ?? log.Error}"); return null; }
+        // Numbered as ADLOG numbers them: every entry but the notes before anything.
+        List<RunLogEntryDTO> numbered = log.Log
+            .Where(entry => entry.ArtifactId != null || entry.Operation != null).ToList();
+        if (int.TryParse(typed, out int number))
+        {
+            if (number < 1 || number >= numbered.Count)
+            {
+                ed.WriteMessage($"\nNo earlier entry {number}: ADLOG lists 1 to {numbered.Count}, the last being where the job is now.");
+                return null;
+            }
+            return numbered[number - 1].ArtifactId;
+        }
+        string name = typed.Split('@')[0];
+        for (int i = numbered.Count - 2; i >= 0; i--)
+            if (string.Equals(numbered[i].Operation?.Split('@')[0], name, StringComparison.OrdinalIgnoreCase))
+            {
+                ed.WriteMessage($"\nBack to {i + 1}. {numbered[i].Operation} (ADLOG).");
+                return numbered[i].ArtifactId;
+            }
+        ed.WriteMessage($"\nNo {name} earlier on the job's history (ADLOG).");
+        return null;
     }
 
     /// <summary>
@@ -343,13 +503,17 @@ public class Options
         while (true)
         {
             string depth = settings.StepsDepth == 0 ? "Off" : settings.StepsDepth < 0 ? "All" : settings.StepsDepth.ToString();
+            string history = settings.HistoryDepth <= 0 ? "All" : settings.HistoryDepth.ToString();
             var options = new PromptKeywordOptions(
                 $"\nPause {(settings.StepThrough ? "Each" : "Reviews")}, layout {LayoutOf(settings)}, "
-                + $"direction {settings.Direction}, depth {depth}. Change [Pause/Layout/Direction/Depth] <done>: ");
+                + $"direction {settings.Direction}, depth {depth}, history {history}, timing {(settings.Timing ? "On" : "Off")}. "
+                + "Change [Pause/Layout/Direction/Depth/History/Timing] <done>: ");
             options.Keywords.Add("Pause");
             options.Keywords.Add("Layout");
             options.Keywords.Add("Direction");
             options.Keywords.Add("Depth");
+            options.Keywords.Add("History");
+            options.Keywords.Add("Timing");
             options.AllowNone = true;
             PromptResult picked = ed.GetKeywords(options);
             if (picked.Status != PromptStatus.OK || string.IsNullOrEmpty(picked.StringResult)) break;
@@ -381,6 +545,29 @@ public class Options
                     string? said = Prompts.AskKeyword(ed, "States run", settings.Direction, "Right", "Down");
                     if (said == null) continue;
                     settings.Direction = said;
+                    break;
+                }
+                case "History":
+                {
+                    var asked = new PromptIntegerOptions(
+                        "\nIn Stack, draw only the newest this many operations of a loaded job (0 for all)")
+                    {
+                        AllowNegative = false,
+                        AllowNone = true,
+                        DefaultValue = Math.Max(settings.HistoryDepth, 0),
+                        UseDefaultValue = true,
+                    };
+                    PromptIntegerResult said = ed.GetInteger(asked);
+                    if (said.Status != PromptStatus.OK) continue;
+                    settings.HistoryDepth = said.Value;
+                    break;
+                }
+                case "Timing":
+                {
+                    string? said = Prompts.AskKeyword(ed, "Write where the time went after every lay-in of a job",
+                                                      settings.Timing ? "On" : "Off", "On", "Off");
+                    if (said == null) continue;
+                    settings.Timing = said == "On";
                     break;
                 }
                 default:

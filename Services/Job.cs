@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using Autodesk.AutoCAD.Geometry;
 using Newtonsoft.Json.Linq;
+using autodraw_plugin.Models.Operations;
 
 namespace autodraw_plugin.Services;
 
@@ -75,6 +76,25 @@ public static class Job
     /// </summary>
     public static PausedRun? Paused { get; set; }
 
+    /// <summary>
+    /// With nothing waiting: the recipe whose step made the drawing laid in,
+    /// from the step after it (`goes_on`) - what ADCONTINUE offers to go on
+    /// with from here, as a new branch where the drawing has ways on already.
+    /// </summary>
+    public static PausedRun? GoesOn { get; set; }
+
+    /// <summary>
+    /// The history of the drawing last laid in, oldest first (`history_notes`),
+    /// and its states as the server listed them, without their drawings - what
+    /// ADBACK lays in from the cache before asking the server.
+    /// </summary>
+    public static List<JObject> History { get; set; } = new();
+
+    public static List<OperationStateDTO> States { get; set; } = new();
+
+    /// <summary>The ways on from the drawing last laid in, newest first.</summary>
+    public static List<WayOnDTO> WaysOn { get; set; } = new();
+
     /// <summary>The job items its history has drawn, offered when a note is for one.</summary>
     public static List<int> Items { get; set; } = new();
 
@@ -103,6 +123,10 @@ public static class Job
         At = null;
         Shift = OperationGridService.Placement.None;
         Items = new List<int>();
+        History = new List<JObject>();
+        States = new List<OperationStateDTO>();
+        WaysOn = new List<WayOnDTO>();
+        GoesOn = null;
         // A free run waiting stays: it is not the job's.
         if (Paused?.ProjectId != null) Paused = null;
     }
@@ -115,6 +139,7 @@ public static class Job
         At = null;
         Shift = OperationGridService.Placement.None;
         if (Mode == JobMode.Loaded) Mode = JobMode.Attached;
+        GoesOn = null;
         if (Paused?.ProjectId == projectId) Paused = null;
     }
 
@@ -123,11 +148,15 @@ public static class Job
     {
         string job = Mode switch
         {
-            JobMode.Loaded => $"Job {ProjectId}" + (At != null ? $" at {At}" : ", nothing drawn yet"),
+            JobMode.Loaded => $"Job {ProjectId}" + (At != null ? $" at {At}" : ", nothing drawn yet")
+                              + (WaysOn.Count > 1 ? $", {WaysOn.Count} ways on from here (ADFORWARD)" : ""),
             JobMode.Attached => $"Job {ProjectId} attached to your drawing",
             JobMode.Data => $"Answers from job {ProjectId}, nothing written to it - ADRUN works on what you select",
             _ => "No job open - ADRUN works on what you select",
         };
+        if (Paused == null && GoesOn != null && IsLoaded)
+            return $"{job}. ADCONTINUE to go on with {GoesOn.Name} from step {GoesOn.Next} of {GoesOn.Steps}"
+                   + (WaysOn.Count > 0 ? " as a new branch." : ".");
         if (Paused == null) return job + ".";
         string next = Paused.ProjectId.HasValue && !IsLoaded
             ? $"ADOPEN {Paused.ProjectId} to go on with it"

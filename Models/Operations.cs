@@ -149,6 +149,13 @@ public class OperationResultDTO
     [JsonProperty("drawing")]
     public string? Drawing { get; set; }
 
+    /// <summary>
+    /// Sent without `drawing`, this side having said it holds that state
+    /// whole (`held`): laid in from DrawingCache.
+    /// </summary>
+    [JsonProperty("drawing_held")]
+    public bool DrawingHeld { get; set; }
+
     /// <summary>The step the drawing is the state after, where `states` were handed out.</summary>
     [JsonProperty("caption")]
     public string? Caption { get; set; }
@@ -213,9 +220,59 @@ public class OperationResultDTO
     [JsonProperty("waiting")]
     public WaitingDTO? Waiting { get; set; }
 
+    /// <summary>
+    /// On a project's drawing with nothing waiting: where the recipe whose step
+    /// made it goes on from - what ADCONTINUE offers to go on with from here,
+    /// as a new branch where the drawing already has ways on.
+    /// </summary>
+    [JsonProperty("goes_on")]
+    public WaitingDTO? GoesOn { get; set; }
+
     /// <summary>On a project's drawing: each state along its history, oldest first, with its operation.</summary>
     [JsonProperty("history_notes")]
     public List<JObject>? HistoryNotes { get; set; }
+
+    /// <summary>
+    /// On a project's drawing, and `.../operations/next`: each way on from
+    /// the drawing the job is at, newest first - metadata only.
+    /// </summary>
+    [JsonProperty("ways_on")]
+    public List<WayOnDTO>? WaysOn { get; set; }
+}
+
+/// <summary>A way on from a drawing: the operation made from it, and how far its branch runs.</summary>
+public class WayOnDTO
+{
+    /// <summary>The drawing it made - the row completing it, for one run item by item.</summary>
+    [JsonProperty("artifact_id")]
+    public int ArtifactId { get; set; }
+
+    [JsonProperty("operation")]
+    public string? Operation { get; set; }
+
+    [JsonProperty("recipe")]
+    public string? Recipe { get; set; }
+
+    /// <summary>"operation", or "submitted" for a change sent back from CAD.</summary>
+    [JsonProperty("source")]
+    public string? Source { get; set; }
+
+    [JsonProperty("branch")]
+    public string? Branch { get; set; }
+
+    [JsonProperty("created_at")]
+    public string? CreatedAt { get; set; }
+
+    /// <summary>How many operations its branch runs on for, this one included, following the newest at each fork.</summary>
+    [JsonProperty("ahead")]
+    public int Ahead { get; set; }
+
+    /// <summary>Where that branch ends.</summary>
+    [JsonProperty("tip_artifact_id")]
+    public int TipArtifactId { get; set; }
+
+    [JsonProperty("tip_operation")]
+    public string? TipOperation { get; set; }
 }
 
 /// <summary>A run stopped for a person, as the server keeps it on the run.</summary>
@@ -278,6 +335,14 @@ public class OperationStateDTO
     /// <summary>What this row drew and nothing else, base64 DXF, where it was made.</summary>
     [JsonProperty("drawing")]
     public string? Drawing { get; set; }
+
+    /// <summary>Sent without its drawing, this side having said it holds it (`held`).</summary>
+    [JsonProperty("held")]
+    public bool Held { get; set; }
+
+    /// <summary>Where this side keeps the state's DXF (DrawingCache), laid in from there.</summary>
+    [JsonIgnore]
+    public string? Path { get; set; }
 }
 
 /// <summary>What `.../operations/reset` deleted of a job.</summary>

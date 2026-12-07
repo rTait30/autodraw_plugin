@@ -70,6 +70,15 @@ public class PluginSettings
     /// </summary>
     public bool OperationsGrid { get; set; }
 
+    /// <summary>
+    /// A loaded job stacked: only the newest this many operations are drawn
+    /// as pictures beside it; 0 for every one.
+    /// </summary>
+    public int HistoryDepth { get; set; }
+
+    /// <summary>Write where the time went after every lay-in of a job (TempTiming).</summary>
+    public bool Timing { get; set; }
+
     private static readonly string FilePath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "autodraw", "settings.json");

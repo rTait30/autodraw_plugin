@@ -93,7 +93,8 @@ public static class DxfTransferService
     /// Unlike EraseOwned this also removes MPanel's geometry, so it must only
     /// be used when the server is sending the whole drawing back.
     /// </summary>
-    public static int EraseAllExcept(Transaction tr, Database db, IEnumerable<string> keepLayers)
+    public static int EraseAllExcept(Transaction tr, Database db, IEnumerable<string> keepLayers,
+                                     bool keepPictures = false)
     {
         var kept = new HashSet<string>(keepLayers ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
         var doomed = new List<ObjectId>();
@@ -105,6 +106,8 @@ public static class DxfTransferService
         {
             Entity ent = tr.GetObject(id, OpenMode.ForRead) as Entity;
             if (ent == null || kept.Contains(ent.Layer)) continue;
+            // Pictures of earlier states kept to be laid out again, not laid in afresh.
+            if (keepPictures && OperationGridService.IsPicture(ent)) continue;
             doomed.Add(id);
         }
 
@@ -167,16 +170,19 @@ public static class DxfTransferService
     /// Import a base64 DXF from the server into the drawing's current space.
     /// Returns the number of entities laid in.
     /// </summary>
-    public static int ImportBase64(Database db, string base64)
+    public static int ImportBase64(Database db, string base64) => ImportBase64Ids(db, base64).Count;
+
+    /// <summary>As ImportBase64, returning the entities laid in.</summary>
+    public static List<ObjectId> ImportBase64Ids(Database db, string base64)
     {
-        if (string.IsNullOrWhiteSpace(base64)) return 0;
+        if (string.IsNullOrWhiteSpace(base64)) return new List<ObjectId>();
 
         string path = Path.Combine(Path.GetTempPath(), $"autodraw_{Guid.NewGuid():N}.dxf");
         File.WriteAllBytes(path, Convert.FromBase64String(base64));
 
         try
         {
-            return ImportFile(db, path);
+            return ImportFileIds(db, path);
         }
         finally
         {
@@ -190,7 +196,13 @@ public static class DxfTransferService
     /// entities - not a block reference - and carries their XDATA and layers
     /// across, which is what makes the fid stamps survive the round trip.
     /// </summary>
-    public static int ImportFile(Database db, string path)
+    public static int ImportFile(Database db, string path) => ImportFileIds(db, path).Count;
+
+    /// <summary>
+    /// As ImportFile, returning the entities laid in - read off the clone's
+    /// own mapping, so nothing has to search modelspace for what is new.
+    /// </summary>
+    public static List<ObjectId> ImportFileIds(Database db, string path)
     {
         using (Database source = new Database(false, true))
         {
@@ -206,7 +218,7 @@ public static class DxfTransferService
                 tr.Commit();
             }
 
-            if (ids.Count == 0) return 0;
+            if (ids.Count == 0) return new List<ObjectId>();
 
             // Modelspace explicitly, not CurrentSpaceId: EraseOwned works on
             // modelspace, and importing into paperspace would leave the two
@@ -231,7 +243,12 @@ public static class DxfTransferService
                 false);
             TempTiming.Lap($"c2 clone into modelspace ({ids.Count})"); // TEMP TIMING
 
-            return ids.Count;
+            // The entities asked for are the primary pairs; what they own and
+            // the layers they brought come along as the others.
+            var laid = new List<ObjectId>();
+            foreach (IdPair pair in mapping)
+                if (pair.IsCloned && pair.IsPrimary) laid.Add(pair.Value);
+            return laid;
         }
     }
 }

@@ -120,7 +120,7 @@ public static class OperationService
     /// drawn on, for OperationGridService to lay out beside it. The server's
     /// own stacked `history` would flatten them onto one layer.
     /// </summary>
-    private static Dictionary<string, string> LaidOut()
+    private static Dictionary<string, string> LaidOut(int? projectId = null)
     {
         var fields = new Dictionary<string, string>
         {
@@ -128,15 +128,23 @@ public static class OperationService
             ["direction"] = PluginSettings.Current.Direction.ToLowerInvariant(),
         };
         if (OperationGridService.Shown) fields["states"] = OperationGridService.StatesAsked;
+        // The whole states this side keeps already come back without their
+        // drawings (JobView.LayIn fills them in): only the new ones are sent.
+        if (projectId.HasValue && OperationGridService.Shown && OperationGridService.StatesAsked == "full")
+        {
+            List<int> held = DrawingCache.FullHeld(projectId.Value);
+            if (held.Count > 0) fields["held"] = string.Join(",", held);
+        }
         return fields;
     }
 
     public static async Task<OperationResultDTO> ProjectDrawing(int projectId)
     {
-        string query = string.Join("&", LaidOut().Select(pair => pair.Key + "=" + pair.Value));
+        TempTiming.Start();
+        string query = string.Join("&", LaidOut(projectId).Select(pair => pair.Key + "=" + pair.Value));
         HttpResponseMessage response = await ApiService.Get(
             $"/projects/{projectId}/operations/drawing?{query}");
-        return await Read(response);
+        return await Timed(response);
     }
 
     /// <summary>
@@ -152,7 +160,8 @@ public static class OperationService
         int projectId, string id, string? dxfPath, JObject inputs, int? baseArtifact, int start = 1,
         IDictionary<int, string>? itemPaths = null, bool select = false, bool rerun = false)
     {
-        var fields = LaidOut();
+        TempTiming.Start();
+        var fields = LaidOut(projectId);
         fields["inputs"] = WithSkip(inputs).ToString(Formatting.None);
         fields["pause"] = Pause;
         if (select) fields["select"] = "1";
@@ -173,7 +182,7 @@ public static class OperationService
                 ? await ApiService.PostForm(endpoint, fields)
                 : await ApiService.PostDxf(endpoint, dxfPath, fields);
         }
-        return await Read(response);
+        return await Timed(response);
     }
 
     /// <summary>Save the last `count` operations run on the project as the recipe `name`.</summary>
@@ -220,12 +229,36 @@ public static class OperationService
         };
     }
 
-    /// <summary>Back along the project's history, or forward again.</summary>
-    public static async Task<OperationResultDTO> Step(int projectId, bool forward)
+    /// <summary>
+    /// One operation back or forward along the job's history; back `to` a
+    /// drawing (its artifact id) goes straight to that earlier one.
+    /// </summary>
+    public static async Task<OperationResultDTO> Step(int projectId, bool forward, int? to = null,
+                                                      int? baseArtifact = null, bool timed = true)
     {
+        if (timed) TempTiming.Start();
+        var fields = LaidOut(projectId);
+        if (to.HasValue) fields["to"] = to.Value.ToString();
+        if (baseArtifact.HasValue) fields["base_artifact_id"] = baseArtifact.Value.ToString();
         HttpResponseMessage response = await ApiService.PostForm(
-            $"/projects/{projectId}/operations/{(forward ? "forward" : "back")}", LaidOut());
-        return await Read(response);
+            $"/projects/{projectId}/operations/{(forward ? "forward" : "back")}", fields);
+        return await Timed(response);
+    }
+
+    /// <summary>
+    /// The ways on from the drawing the job is at (`ways_on`, with the
+    /// drawing's `artifact_id`): metadata only, nothing drawn or moved.
+    /// </summary>
+    public static async Task<OperationResultDTO> Next(int projectId) =>
+        await Read(await ApiService.Get($"/projects/{projectId}/operations/next"));
+
+    /// <summary>A job's reply read, the time spent waiting on the server and reading it lapped.</summary>
+    private static async Task<OperationResultDTO> Timed(HttpResponseMessage response)
+    {
+        TempTiming.Lap("server");
+        OperationResultDTO read = await Read(response);
+        TempTiming.Lap("read reply");
+        return read;
     }
 
     /// <summary>

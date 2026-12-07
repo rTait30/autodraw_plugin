@@ -84,6 +84,17 @@ public class RunCommands
         if (!Prompts.LoggedIn(ed)) return;
 
         PausedRun? paused = Job.Paused;
+        if (paused == null && Job.IsLoaded && Job.GoesOn is PausedRun on)
+        {
+            // Nothing waiting here, but a recipe's step made this drawing: go
+            // on with that recipe from the step after, from this drawing as it
+            // is now - a new branch where it was gone on from before.
+            string branch = Job.WaysOn.Count > 0 ? ", as a new branch from here" : "";
+            string? go = Prompts.AskKeyword(ed,
+                $"Go on with {on.Name} from step {on.Next} of {on.Steps}{branch}", "Yes", "Yes", "No");
+            if (go != "Yes") return;
+            paused = on;
+        }
         if (paused == null)
         {
             ed.WriteMessage("\nNothing is waiting. " + Job.Status());

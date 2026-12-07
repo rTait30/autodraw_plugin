@@ -72,6 +72,15 @@ public static class OperationGridService
 
         // Its items nested together on the fabric: laid whole, never in lanes.
         public bool Nested { get; set; }
+
+        // The state it shows (its artifact), 0 for one never kept between lay-ins.
+        public int Artifact { get; init; }
+
+        // Laid in before and kept, rather than laid in now.
+        public bool Kept { get; init; }
+
+        // How far each entity has been moved from where the server made it.
+        public Dictionary<ObjectId, Vector3d> At { get; init; } = new();
     }
 
     // The lane of everything that is no one item's: job-wide, or unstamped.
@@ -100,15 +109,14 @@ public static class OperationGridService
         public bool IsZero => Lanes.Values.All(lane => lane.shift.IsZeroLength());
 
         /// <summary>
-        /// How far an entity was moved: its item's lane, or - no one item's,
-        /// or drawn here since - the lane it lies in on screen, which is the
-        /// one it was laid in.
+        /// How far an entity was moved: by the lane it lies in on screen, the
+        /// nearest where it lies in none. Only where it is, never its stamp -
+        /// what a person moves or copies is where they put it, whatever item
+        /// the line it came from was.
         /// </summary>
         public Vector3d Of(Entity entity)
         {
             if (Lanes.Count == 0) return new Vector3d();
-            int lane = LaneOf(entity);
-            if (lane != JobLane && lane != ManyLane && Lanes.TryGetValue(lane, out var known)) return known.shift;
             Extents3d? box = Bounds(entity);
             if (!box.HasValue) return Lanes.TryGetValue(JobLane, out var job) ? job.shift : new Vector3d();
             double at = Down ? (box.Value.MinPoint.X + box.Value.MaxPoint.X) / 2
@@ -119,25 +127,21 @@ public static class OperationGridService
     }
 
     /// <summary>
-    /// Lay a loaded job's history out, replacing the pictures there were.
-    /// Nothing without states. Returns how far the live drawing was moved to
-    /// sit after them (none in the grid, which leaves it where it was made).
-    /// The caller holds the document lock.
+    /// Lay a loaded job's history out. In the grid every picture is laid
+    /// afresh; stacked, a picture still wanted is kept where it is and moved
+    /// only if its place has changed (LayStack). Returns how far the live
+    /// drawing was moved to sit after them (none in the grid, which leaves it
+    /// where it was made). The caller holds the document lock.
     /// </summary>
     public static Placement Lay(Document doc, List<OperationStateDTO>? states, string direction,
                                 bool byItem, int? current)
     {
         Database db = doc.Database;
-        using (Transaction tr = db.TransactionManager.StartTransaction())
-        {
-            Clear(tr, db);
-            tr.Commit();
-        }
 
         // Only operations: a change made in CAD is kept in the history and the
         // log, but is no operation to show - the next one shows what came of it.
-        states = states?.Where(state => state.Source == "operation" && state.Operation != null).ToList();
-        if (states == null || states.Count == 0) return Placement.None;
+        states = states?.Where(state => state.Source == "operation" && state.Operation != null).ToList()
+                 ?? new List<OperationStateDTO>();
 
         // An operation is its rows by item, all but the last partial.
         var operations = new List<(string label, List<OperationStateDTO> rows)>();
@@ -153,7 +157,12 @@ public static class OperationGridService
 
         if (byItem)
         {
-            LayGrid(db, operations, direction);
+            using (Transaction tr = db.TransactionManager.StartTransaction())
+            {
+                Clear(tr, db);
+                tr.Commit();
+            }
+            if (operations.Count > 0) LayGrid(db, operations, direction);
             return Placement.None;
         }
         return LayStack(db, operations, direction, current);
@@ -164,29 +173,27 @@ public static class OperationGridService
     /// the first, whose top-left is put at the origin, each after the one
     /// before (to the right, tops level, or down, left edges level), and the
     /// live drawing - the state after the newest, captioned as it - after the
-    /// last.
+    /// last. Only the newest ADOPTIONS History operations, where it is set.
     ///
     /// Within every state each item has a lane of its own, across the
     /// Direction - side by side running Down, one under another running
     /// Right - the job-wide work first. A lane is as wide as its item is at
     /// its widest in any state, the live drawing included, and a gap clear of
     /// the next, so items never overlap and an item stays in one line through
-    /// the whole history. All of it is laid again on every lay-in, so an item
-    /// grown by a later operation moves the earlier states too. Returns where
-    /// the live drawing's lanes went.
+    /// the whole history. All of it is placed again on every lay-in, so an
+    /// item grown by a later operation moves the earlier states too.
+    ///
+    /// A picture laid in before is kept, not laid in again: each of its
+    /// entities carries the state it shows, its lane and how far it has been
+    /// moved from where the server made it (Tag), so its place is worked out
+    /// from there and it is moved only by the difference - on ADBACK and
+    /// ADFORWARD usually not at all. Pictures no longer wanted are erased.
+    /// Returns where the live drawing's lanes went.
     /// </summary>
     private static Placement LayStack(Database db, List<(string label, List<OperationStateDTO> rows)> operations,
                                       string direction, int? current)
     {
         bool down = string.Equals(direction, "Down", StringComparison.OrdinalIgnoreCase);
-        List<ObjectId> liveIds = LiveIds(db);
-        var liveLanes = new Dictionary<ObjectId, int>();
-        using (Transaction tr = db.TransactionManager.StartTransaction())
-        {
-            foreach (ObjectId id in liveIds)
-                liveLanes[id] = LaneOf((Entity)tr.GetObject(id, OpenMode.ForRead));
-            tr.Commit();
-        }
 
         // The newest is the drawing in hand already: captioned, not drawn twice.
         string? now = null;
@@ -196,13 +203,64 @@ public static class OperationGridService
             now = shown[^1].label;
             shown.RemoveAt(shown.Count - 1);
         }
+        int depth = PluginSettings.Current.HistoryDepth;
+        if (depth > 0 && shown.Count > depth) shown = shown.Skip(shown.Count - depth).ToList();
+        var wanted = new HashSet<int>(shown.Select(op => op.rows[^1].ArtifactId));
+
+        // The pictures there already: each still wanted kept as it was laid,
+        // the rest - and any from before pictures were tagged - erased.
+        var kept = new Dictionary<int, Picture>();
+        int erased = 0;
+        using (Transaction tr = db.TransactionManager.StartTransaction())
+        {
+            foreach (ObjectId id in Modelspace(tr, db, OpenMode.ForRead))
+            {
+                if (tr.GetObject(id, OpenMode.ForRead) is not Entity ent || !IsPicture(ent)) continue;
+                var tag = ent is BlockReference ? null : TagOf(ent);
+                if (tag is { } held && held.artifact != 0 && wanted.Contains(held.artifact))
+                {
+                    if (!kept.TryGetValue(held.artifact, out Picture? picture))
+                        kept[held.artifact] = picture = new Picture { Artifact = held.artifact, Kept = true };
+                    picture.Ids.Add(id);
+                    picture.Lanes[id] = held.lane;
+                    picture.At[id] = held.at;
+                }
+                else
+                {
+                    ent.UpgradeOpen();
+                    ent.Erase();
+                    erased++;
+                }
+            }
+            tr.Commit();
+        }
+        TempTiming.Lap($"pictures: {kept.Count} kept, {erased} erased");
+        if (operations.Count == 0) return Placement.None;
+
+        List<ObjectId> liveIds = LiveIds(db);
+        var liveLanes = new Dictionary<ObjectId, int>();
+        using (Transaction tr = db.TransactionManager.StartTransaction())
+        {
+            foreach (ObjectId id in liveIds)
+                liveLanes[id] = LaneOf((Entity)tr.GetObject(id, OpenMode.ForRead));
+            tr.Commit();
+        }
 
         var pictures = new List<(Picture picture, string label)>();
+        int imported = 0;
+        TempTiming.Mute();
         foreach (var (label, rows) in shown)
         {
-            Picture? picture = Import(db, rows[^1].Drawing);
-            if (picture != null) pictures.Add((picture, label));
+            OperationStateDTO state = rows[^1];
+            Picture? picture = kept.TryGetValue(state.ArtifactId, out Picture? held)
+                ? held
+                : Import(db, state.Path, state.Drawing, state.ArtifactId);
+            if (picture == null) continue;
+            if (!picture.Kept) imported++;
+            pictures.Add((picture, label));
         }
+        TempTiming.Unmute();
+        TempTiming.Lap($"lay in {imported} new pictures");
 
         var live = new Picture { Ids = liveIds, Lanes = liveLanes };
         if (pictures.Count == 0 && liveIds.Count == 0) return Placement.None;
@@ -218,32 +276,45 @@ public static class OperationGridService
                                   before.MaxPoint.Y - box.MaxPoint.Y, 0);
 
         var placement = new Placement { Down = down };
+        int moved = 0;
         using (Transaction tr = db.TransactionManager.StartTransaction())
         {
             AutoDrawVisualizer.EnsureLayer(tr, db, AutoDrawVisualizer.CaptionLayer);
             BlockTableRecord ms = Modelspace(tr, db, OpenMode.ForWrite);
 
+            // Each entity's box where the server made it: where it is now, less
+            // how far it has been moved.
+            var origin = new Dictionary<ObjectId, Extents3d?>();
+            Extents3d? Origin(Picture picture, ObjectId id)
+            {
+                if (origin.TryGetValue(id, out Extents3d? known)) return known;
+                Extents3d? box = Bounds((Entity)tr.GetObject(id, OpenMode.ForRead));
+                if (box.HasValue && picture.At.TryGetValue(id, out Vector3d at) && !at.IsZeroLength())
+                    box = new Extents3d(box.Value.MinPoint - at, box.Value.MaxPoint - at);
+                origin[id] = box;
+                return box;
+            }
+
             // Each state's entities settled into lanes: a nested state is laid
             // whole; otherwise what carries no item of its own goes with the
             // item it lies inside - a panel number with its panel - and
-            // anything else with the job.
+            // anything else with the job. A kept picture's are settled already.
             void Assign(Picture picture)
             {
                 picture.Nested = picture.Lanes.Values.Contains(ManyLane);
-                if (picture.Nested) return;
+                if (picture.Nested || picture.Kept) return;
                 var items = new Dictionary<int, Extents3d>();
                 foreach (var (id, lane) in picture.Lanes)
                 {
                     if (lane == JobLane) continue;
-                    Extents3d? wider = Grow(items.TryGetValue(lane, out var had) ? had : null,
-                                            Bounds((Entity)tr.GetObject(id, OpenMode.ForRead)));
+                    Extents3d? wider = Grow(items.TryGetValue(lane, out var had) ? had : null, Origin(picture, id));
                     if (wider.HasValue) items[lane] = wider.Value;
                 }
                 foreach (ObjectId id in picture.Ids)
                 {
                     if (picture.Lanes.TryGetValue(id, out int lane) && lane != JobLane) continue;
                     picture.Lanes[id] = JobLane;
-                    if (Bounds((Entity)tr.GetObject(id, OpenMode.ForRead)) is not Extents3d own) continue;
+                    if (Origin(picture, id) is not Extents3d own) continue;
                     double x = (own.MinPoint.X + own.MaxPoint.X) / 2, y = (own.MinPoint.Y + own.MaxPoint.Y) / 2;
                     foreach (var (item, cell) in items.OrderBy(pair => Area(pair.Value)))
                         if (x >= cell.MinPoint.X && x <= cell.MaxPoint.X && y >= cell.MinPoint.Y && y <= cell.MaxPoint.Y)
@@ -262,8 +333,7 @@ public static class OperationGridService
                 foreach (ObjectId id in picture.Ids)
                 {
                     int lane = picture.Lanes.TryGetValue(id, out int l) ? l : JobLane;
-                    Extents3d? wider = Grow(extent.TryGetValue(lane, out var had) ? had : null,
-                                            Bounds((Entity)tr.GetObject(id, OpenMode.ForRead)));
+                    Extents3d? wider = Grow(extent.TryGetValue(lane, out var had) ? had : null, Origin(picture, id));
                     if (wider.HasValue) extent[lane] = wider.Value;
                 }
 
@@ -286,18 +356,23 @@ public static class OperationGridService
                 }
             }
 
-            // A state's entities each into their lane; its box as it is then.
+            Vector3d LaneMove(Picture picture, ObjectId id)
+            {
+                if (picture.Nested) return new Vector3d();
+                int lane = picture.Lanes.TryGetValue(id, out int l) ? l : JobLane;
+                return laneShift.TryGetValue(lane, out Vector3d by) ? by : new Vector3d();
+            }
+
+            // A state's box with its entities in their lanes, before it is placed.
             Extents3d? Spread(Picture picture)
             {
                 Extents3d? drawn = null;
                 foreach (ObjectId id in picture.Ids)
-                {
-                    var ent = (Entity)tr.GetObject(id, OpenMode.ForWrite);
-                    int lane = picture.Lanes.TryGetValue(id, out int l) ? l : JobLane;
-                    if (!picture.Nested && laneShift.TryGetValue(lane, out Vector3d by) && !by.IsZeroLength())
-                        ent.TransformBy(Matrix3d.Displacement(by));
-                    drawn = Grow(drawn, Bounds(ent));
-                }
+                    if (Origin(picture, id) is Extents3d own)
+                    {
+                        Vector3d by = LaneMove(picture, id);
+                        drawn = Grow(drawn, new Extents3d(own.MinPoint + by, own.MaxPoint + by));
+                    }
                 return drawn;
             }
 
@@ -305,16 +380,32 @@ public static class OperationGridService
             foreach (var (picture, label) in pictures)
             {
                 if (Spread(picture) is not Extents3d spread) continue;
-                picture.Box = spread;
-                Move(tr, picture, Place(last, picture.Box));
+                Vector3d place = Place(last, spread);
+                // Each entity moved only by how far its place is from where it is.
+                foreach (ObjectId id in picture.Ids)
+                {
+                    Vector3d target = LaneMove(picture, id) + place;
+                    Vector3d had = picture.At.TryGetValue(id, out Vector3d at) ? at : new Vector3d();
+                    if ((target - had).Length < 1e-9) continue;
+                    var ent = (Entity)tr.GetObject(id, OpenMode.ForWrite);
+                    ent.TransformBy(Matrix3d.Displacement(target - had));
+                    Tag(ent, picture.Artifact, picture.Lanes.TryGetValue(id, out int lane) ? lane : JobLane, target);
+                    moved++;
+                }
+                picture.Box = new Extents3d(spread.MinPoint + place, spread.MaxPoint + place);
                 Caption(tr, ms, new Point3d(picture.Box.MinPoint.X, picture.Box.MaxPoint.Y + text, 0), label, text);
                 last = picture.Box;
             }
             if (Spread(live) is Extents3d box)
             {
                 Vector3d shift = Place(last, box);
-                live.Box = box;
-                Move(tr, live, shift);
+                foreach (ObjectId id in live.Ids)
+                {
+                    Vector3d by = LaneMove(live, id) + shift;
+                    if (!by.IsZeroLength())
+                        ((Entity)tr.GetObject(id, OpenMode.ForWrite)).TransformBy(Matrix3d.Displacement(by));
+                }
+                live.Box = new Extents3d(box.MinPoint + shift, box.MaxPoint + shift);
                 if (now != null)
                     Caption(tr, ms, new Point3d(live.Box.MinPoint.X, live.Box.MaxPoint.Y + text, 0), now, text);
                 if (live.Nested)
@@ -322,14 +413,15 @@ public static class OperationGridService
                 else
                     foreach (var (lane, at) in extent)
                     {
-                        Vector3d moved = laneShift[lane] + shift;
+                        Vector3d movedBy = laneShift[lane] + shift;
                         placement.Lanes[lane] = down
-                            ? (at.MinPoint.X + moved.X, at.MaxPoint.X + moved.X, moved)
-                            : (at.MinPoint.Y + moved.Y, at.MaxPoint.Y + moved.Y, moved);
+                            ? (at.MinPoint.X + movedBy.X, at.MaxPoint.X + movedBy.X, movedBy)
+                            : (at.MinPoint.Y + movedBy.Y, at.MaxPoint.Y + movedBy.Y, movedBy);
                     }
             }
             tr.Commit();
         }
+        TempTiming.Lap($"lay out ({moved} picture entities moved)");
         return placement;
     }
 
@@ -350,7 +442,7 @@ public static class OperationGridService
         for (int op = 0; op < operations.Count; op++)
             foreach (OperationStateDTO row in operations[op].rows)
             {
-                Picture? picture = Import(db, row.Drawing);
+                Picture? picture = Import(db, row.Path, row.Drawing, 0);
                 if (picture != null) cells.Add((op, items.IndexOf(row.ItemId), picture));
             }
         if (cells.Count == 0) return;
@@ -412,7 +504,7 @@ public static class OperationGridService
         var pictures = new List<(Picture picture, string? caption)>();
         foreach (OperationStateDTO state in states ?? new List<OperationStateDTO>())
         {
-            Picture? picture = Import(db, state.Drawing);
+            Picture? picture = Import(db, null, state.Drawing, 0);
             if (picture != null) pictures.Add((picture, state.Caption));
         }
 
@@ -469,19 +561,17 @@ public static class OperationGridService
     }
 
     /// <summary>
-    /// A state's DXF laid in as a picture: cloned in where it was made, the
-    /// AUTODRAW stamp swapped for the PICTURE one. Null when it holds nothing.
+    /// A state's DXF laid in as a picture - from its kept file where there is
+    /// one, else as sent - cloned in where it was made, the AUTODRAW stamp
+    /// swapped for the PICTURE one (Tag: the state, its lane, not moved yet).
+    /// Null when it holds nothing.
     /// </summary>
-    private static Picture? Import(Database db, string? base64)
+    private static Picture? Import(Database db, string? path, string? base64, int artifact)
     {
-        if (string.IsNullOrEmpty(base64)) return null;
-        HashSet<ObjectId> before;
-        using (Transaction tr = db.TransactionManager.StartTransaction())
-        {
-            before = new HashSet<ObjectId>(Modelspace(tr, db, OpenMode.ForRead).Cast<ObjectId>());
-            tr.Commit();
-        }
-        DxfTransferService.ImportBase64(db, base64);
+        if (string.IsNullOrEmpty(path) && string.IsNullOrEmpty(base64)) return null;
+        List<ObjectId> laid = !string.IsNullOrEmpty(path)
+            ? DxfTransferService.ImportFileIds(db, path)
+            : DxfTransferService.ImportBase64Ids(db, base64!);
 
         using (Transaction tr = db.TransactionManager.StartTransaction())
         {
@@ -489,23 +579,49 @@ public static class OperationGridService
             var ids = new List<ObjectId>();
             var lanes = new Dictionary<ObjectId, int>();
             Extents3d? box = null;
-            foreach (ObjectId id in Modelspace(tr, db, OpenMode.ForRead))
+            foreach (ObjectId id in laid)
             {
-                if (before.Contains(id)) continue;
-                var ent = (Entity)tr.GetObject(id, OpenMode.ForWrite);
-                lanes[id] = LaneOf(ent);
+                if (tr.GetObject(id, OpenMode.ForWrite) is not Entity ent) continue;
+                int lane = LaneOf(ent);
+                lanes[id] = lane;
                 // Naming an application alone removes its data.
                 if (ent.GetXDataForApplication("AUTODRAW") != null)
                     ent.XData = new ResultBuffer(new TypedValue((int)DxfCode.ExtendedDataRegAppName, "AUTODRAW"));
-                ent.XData = new ResultBuffer(new TypedValue((int)DxfCode.ExtendedDataRegAppName, PictureApp),
-                                             new TypedValue((int)DxfCode.ExtendedDataAsciiString, "picture"));
+                Tag(ent, artifact, lane, new Vector3d());
                 ids.Add(id);
-                box = Grow(box, ent.Bounds);
+                box = Grow(box, Bounds(ent));
             }
             tr.Commit();
-            if (ids.Count == 0 || !box.HasValue) return ids.Count == 0 ? null : new Picture { Ids = ids, Lanes = lanes };
-            return new Picture { Ids = ids, Box = box.Value, Lanes = lanes };
+            if (ids.Count == 0) return null;
+            return box.HasValue
+                ? new Picture { Ids = ids, Box = box.Value, Lanes = lanes, Artifact = artifact }
+                : new Picture { Ids = ids, Lanes = lanes, Artifact = artifact };
         }
+    }
+
+    /// <summary>
+    /// A picture's mark: the state it shows (0 for none kept), its lane, and
+    /// how far it has been moved from where the server made it.
+    /// </summary>
+    private static void Tag(Entity ent, int artifact, int lane, Vector3d at) =>
+        ent.XData = new ResultBuffer(
+            new TypedValue((int)DxfCode.ExtendedDataRegAppName, PictureApp),
+            new TypedValue((int)DxfCode.ExtendedDataAsciiString, "picture"),
+            new TypedValue((int)DxfCode.ExtendedDataInteger32, artifact),
+            new TypedValue((int)DxfCode.ExtendedDataInteger32, lane),
+            new TypedValue((int)DxfCode.ExtendedDataReal, at.X),
+            new TypedValue((int)DxfCode.ExtendedDataReal, at.Y));
+
+    /// <summary>A picture's mark read back; a picture marked before it said more is state 0.</summary>
+    private static (int artifact, int lane, Vector3d at)? TagOf(Entity ent)
+    {
+        using ResultBuffer? mark = ent.GetXDataForApplication(PictureApp);
+        if (mark == null) return null;
+        TypedValue[] values = mark.AsArray();
+        if (values.Length < 6 || values[2].Value is not int artifact || values[3].Value is not int lane
+            || values[4].Value is not double x || values[5].Value is not double y)
+            return (0, JobLane, new Vector3d());
+        return (artifact, lane, new Vector3d(x, y, 0));
     }
 
     /// <summary>

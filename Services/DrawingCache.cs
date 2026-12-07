@@ -213,6 +213,63 @@ public static class DrawingCache
         return true;
     }
 
+    /// <summary>
+    /// Where a loaded job's state is kept as the whole drawing after it
+    /// (`states=full`), a DXF file laid in straight from here, or null where
+    /// none is kept. Kept so the server need not send it again: a stored
+    /// state never changes.
+    /// </summary>
+    public static string? FindFull(int projectId, int artifactId)
+    {
+        string path = FullPath(projectId, artifactId);
+        return File.Exists(path) ? path : null;
+    }
+
+    /// <summary>Keep a state sent whole (base64 DXF); where it is kept, or null where it could not be.</summary>
+    public static string? KeepFull(int projectId, int artifactId, string base64)
+    {
+        string path = FullPath(projectId, artifactId);
+        if (File.Exists(path)) return path;
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            string aside = path + ".tmp";
+            File.WriteAllBytes(aside, Convert.FromBase64String(base64));
+            File.Move(aside, path, overwrite: true);
+            return path;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The states of a job kept whole, by artifact id, newest first and at
+    /// most `HeldMost` - what the server is told is held. They ride on a
+    /// request's URL when a job is opened, so they are capped; the newest are
+    /// the ones on the history now, and one left off is only sent again.
+    /// </summary>
+    public static List<int> FullHeld(int projectId)
+    {
+        string folder = Path.Combine(Root, projectId.ToString());
+        if (!Directory.Exists(folder)) return new List<int>();
+        var held = new List<int>();
+        foreach (string file in Directory.GetFiles(folder, "*" + FullSuffix))
+        {
+            string name = Path.GetFileName(file);
+            if (int.TryParse(name.Substring(0, name.Length - FullSuffix.Length), out int id)) held.Add(id);
+        }
+        return held.OrderByDescending(id => id).Take(HeldMost).ToList();
+    }
+
+    private const int HeldMost = 400;
+
+    private const string FullSuffix = "_state.dxf";
+
+    private static string FullPath(int projectId, int artifactId) =>
+        Path.Combine(Root, projectId.ToString(), artifactId + FullSuffix);
+
     private static string StatePath(int projectId, int artifactId) =>
         Path.Combine(Root, projectId.ToString(), artifactId + ".json");
 
