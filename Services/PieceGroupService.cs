@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Autodesk.AutoCAD.DatabaseServices;
 
 namespace autodraw_plugin.Services;
@@ -31,9 +32,14 @@ public static class PieceGroupService
     private const string ObjectMarker = "object:=";
 
     /// <summary>
-    /// Replace every PIECE_ group with one built from what is in modelspace
-    /// now. Returns how many pieces were found. Runs inside the caller's
-    /// transaction, after the import.
+    /// Group each piece in modelspace not grouped already, and drop the
+    /// PIECE_ groups nothing live is left in. Returns how many groups were
+    /// made. Runs inside the caller's transaction, after the import.
+    ///
+    /// A piece already in a group keeps it: the states laid in beside one
+    /// another stay as they were, and a copy made in CAD keeps the group
+    /// AutoCAD gave it rather than being grouped with what it was copied from,
+    /// whose stamps it shares.
     /// </summary>
     public static int Rebuild(Transaction tr, Database db)
     {
@@ -45,10 +51,13 @@ public static class PieceGroupService
         foreach (ObjectId id in ms)
         {
             Entity ent = tr.GetObject(id, OpenMode.ForRead) as Entity;
-            if (ent == null) continue;
+            if (ent == null || Grouped(tr, ent)) continue;
 
             string piece = PieceOf(ent);
             if (piece == null) continue;
+            // Each state laid in beside the others has its own pieces, which
+            // share their numbers with the same pieces in every other state.
+            if (OperationGridService.PlacedOf(ent) is { } placed) piece = $"{placed.lay}_{piece}";
 
             if (!pieces.TryGetValue(piece, out ObjectIdCollection members))
             {
@@ -60,13 +69,14 @@ public static class PieceGroupService
 
         DBDictionary groups = (DBDictionary)tr.GetObject(db.GroupDictionaryId, OpenMode.ForWrite);
 
-        // Replace rather than add to. Last redraw's groups still stand, holding
-        // entities that have since been erased and the names these want; left
+        // A redraw's erased pieces leave their groups holding nothing; left
         // alone they would pile up one dead set per step.
         var stale = new List<ObjectId>();
         foreach (DBDictionaryEntry entry in groups)
         {
-            if (entry.Key.StartsWith(GroupPrefix, StringComparison.Ordinal)) stale.Add(entry.Value);
+            if (!entry.Key.StartsWith(GroupPrefix, StringComparison.Ordinal)) continue;
+            var held = (Group)tr.GetObject(entry.Value, OpenMode.ForRead);
+            if (held.GetAllEntityIds().All(member => member.IsErased)) stale.Add(entry.Value);
         }
         foreach (ObjectId id in stale)
         {
@@ -76,6 +86,7 @@ public static class PieceGroupService
         foreach (KeyValuePair<string, ObjectIdCollection> piece in pieces)
         {
             string name = GroupPrefix + piece.Key;
+            for (int again = 2; groups.Contains(name); again++) name = $"{GroupPrefix}{piece.Key}_{again}";
 
             // Selectable, which is the point of the exercise: picking one of a
             // piece's seventeen entities takes hold of all of them, so nothing
@@ -87,6 +98,16 @@ public static class PieceGroupService
         }
 
         return pieces.Count;
+    }
+
+    /// <summary>Whether an entity is in a group already - one of ours, or one AutoCAD made for a copy.</summary>
+    private static bool Grouped(Transaction tr, Entity ent)
+    {
+        ObjectIdCollection reactors = ent.GetPersistentReactorIds();
+        if (reactors == null) return false;
+        foreach (ObjectId reactor in reactors)
+            if (!reactor.IsErased && tr.GetObject(reactor, OpenMode.ForRead) is Group) return true;
+        return false;
     }
 
     /// <summary>

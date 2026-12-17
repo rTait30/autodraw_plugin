@@ -93,8 +93,7 @@ public static class DxfTransferService
     /// Unlike EraseOwned this also removes MPanel's geometry, so it must only
     /// be used when the server is sending the whole drawing back.
     /// </summary>
-    public static int EraseAllExcept(Transaction tr, Database db, IEnumerable<string> keepLayers,
-                                     bool keepPictures = false)
+    public static int EraseAllExcept(Transaction tr, Database db, IEnumerable<string> keepLayers)
     {
         var kept = new HashSet<string>(keepLayers ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
         var doomed = new List<ObjectId>();
@@ -106,8 +105,6 @@ public static class DxfTransferService
         {
             Entity ent = tr.GetObject(id, OpenMode.ForRead) as Entity;
             if (ent == null || kept.Contains(ent.Layer)) continue;
-            // Pictures of earlier states kept to be laid out again, not laid in afresh.
-            if (keepPictures && OperationGridService.IsPicture(ent)) continue;
             doomed.Add(id);
         }
 
@@ -139,7 +136,7 @@ public static class DxfTransferService
             foreach (ObjectId id in ms)
             {
                 Entity ent = tr.GetObject(id, OpenMode.ForRead) as Entity;
-                if (ent == null || excluded.Contains(ent.Layer) || OperationGridService.IsPicture(ent)) continue;
+                if (ent == null || excluded.Contains(ent.Layer)) continue;
                 ids.Add(id);
             }
             tr.Commit();

@@ -62,14 +62,6 @@ public static class Job
     public static string? At { get; set; }
 
     /// <summary>
-    /// How far the laid-in drawing was moved from where the server made it, item
-    /// by item, to sit after its history in lanes (Layout Stack,
-    /// OperationGridService.Lay). Every export moves each entity back by its
-    /// lane's move, so the server only ever sees the drawing where it made it.
-    /// </summary>
-    public static OperationGridService.Placement Shift { get; set; } = OperationGridService.Placement.None;
-
-    /// <summary>
     /// The run stopped for a person, which ADCONTINUE goes on with; null when none
     /// is. A free run's stop lives only here, since the server keeps nothing
     /// of a free run; a job's comes back from the server whenever it is laid in.
@@ -121,7 +113,6 @@ public static class Job
         Mode = JobMode.None;
         CurrentArtifact = null;
         At = null;
-        Shift = OperationGridService.Placement.None;
         Items = new List<int>();
         History = new List<JObject>();
         States = new List<OperationStateDTO>();
@@ -137,7 +128,6 @@ public static class Job
         if (ProjectId != projectId) return;
         CurrentArtifact = null;
         At = null;
-        Shift = OperationGridService.Placement.None;
         if (Mode == JobMode.Loaded) Mode = JobMode.Attached;
         GoesOn = null;
         if (Paused?.ProjectId == projectId) Paused = null;

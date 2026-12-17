@@ -71,7 +71,7 @@ public class JobCommands
                 OperationResultDTO laid = await OperationService.ProjectDrawing(projectId);
                 if (!string.IsNullOrEmpty(laid.Error)) { ed.WriteMessage($"\n{laid.Message ?? laid.Error}"); return; }
                 Job.Open(projectId, JobMode.Loaded);
-                JobView.LayIn(doc, laid);
+                JobView.LayIn(doc, laid, fresh: true);
             }
             else
             {
@@ -98,8 +98,9 @@ public class JobCommands
     /// and notes, deleted on the server, and the pictures of its states here.
     /// For development, when a job is left where nothing can go on from it.
     ///
-    /// The pictures have to go too: the server reuses the ids of deleted
-    /// drawings, and a picture is kept by id and trusted never to go stale.
+    /// The states laid in have to go too: the server reuses the ids of deleted
+    /// drawings, and a state laid in is known by its id and trusted never to
+    /// go stale.
     /// The drawing itself is left as it is.
     /// </summary>
     [CommandMethod("ADRESET")]
@@ -150,17 +151,17 @@ public class JobCommands
         }
 
         if (Job.Paused?.ProjectId == projectId) Job.Paused = null;
-        // The states kept whole go for the same reason the pictures do: ids are reused.
+        // The states kept whole go for the same reason the ones laid in do: ids are reused.
         DrawingCache.Forget(projectId);
-        // The pictures carry no job in their names, so they go whenever this
-        // drawing may be holding this job: it is the one open, or none is.
+        // The states laid in carry no job, so they go whenever this drawing
+        // may be holding this job: it is the one open, or none is.
         if (open == null || open == projectId)
         {
             int pictures;
             using (doc.LockDocument())
             using (Transaction tr = db.TransactionManager.StartTransaction())
             {
-                // The history laid out beside the drawing, then any made as blocks.
+                // The states laid in beside one another, then pictures made as blocks.
                 OperationGridService.Clear(tr, db);
                 pictures = GridService.ForgetPictures(tr, db);
                 tr.Commit();

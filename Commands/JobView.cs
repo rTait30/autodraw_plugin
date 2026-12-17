@@ -16,13 +16,15 @@ namespace autodraw_plugin.Commands;
 internal static class JobView
 {
     /// <summary>
-    /// Replace the drawing with the job's as just sent: everything but the
-    /// decoration goes, the drawing comes in, and its history beside it - the
-    /// pictures of each state on their own layers, stacked or in a grid.
-    /// What the reply says of the job is taken as the job's state, the run
-    /// waiting on a person included.
+    /// Lay the job's drawing in as just sent. Stacked, nothing already there
+    /// is touched: each state not laid in yet goes after the last, the job's
+    /// drawing now last of all (OperationGridService.Append) - and only
+    /// `fresh` (ADOPEN Load) clears the drawing first. Otherwise everything
+    /// but the decoration goes and the drawing comes in where it was made,
+    /// in the grid with its history beside it. What the reply says of the job
+    /// is taken as the job's state, the run waiting on a person included.
     /// </summary>
-    public static void LayIn(Document doc, OperationResultDTO drawn)
+    public static void LayIn(Document doc, OperationResultDTO drawn, bool fresh = false)
     {
         Database db = doc.Database;
         PluginSettings settings = PluginSettings.Current;
@@ -53,41 +55,43 @@ internal static class JobView
         }
         TempTiming.Lap("cache");
 
-        // Stacked, the pictures of earlier states stay to be laid out again
-        // (OperationGridService.Lay keeps the ones still wanted).
         bool stacked = OperationGridService.Shown && !settings.OperationsGrid;
         using (doc.LockDocument())
         {
-            using (Transaction tr = db.TransactionManager.StartTransaction())
+            if (fresh || !stacked)
             {
-                DxfTransferService.EraseAllExcept(tr, db, AutoDrawVisualizer.DecorationLayers, keepPictures: stacked);
-                AutoDrawVisualizer.EnsureLayer(tr, db, GridService.HistoryLayer);
-                AutoDrawVisualizer.ClearLayer(tr, db, GridService.HistoryLayer);
-                AutoDrawVisualizer.ClearLayer(tr, db, AutoDrawVisualizer.CaptionLayer);
-                tr.Commit();
+                using (Transaction tr = db.TransactionManager.StartTransaction())
+                {
+                    DxfTransferService.EraseAllExcept(tr, db, AutoDrawVisualizer.DecorationLayers);
+                    AutoDrawVisualizer.EnsureLayer(tr, db, GridService.HistoryLayer);
+                    AutoDrawVisualizer.ClearLayer(tr, db, GridService.HistoryLayer);
+                    AutoDrawVisualizer.ClearLayer(tr, db, AutoDrawVisualizer.CaptionLayer);
+                    tr.Commit();
+                }
+                TempTiming.Lap("erase");
             }
-            TempTiming.Lap("erase");
-            TempTiming.Mute();
-            if (live != null) DxfTransferService.ImportFile(db, live);
-            else DxfTransferService.ImportBase64(db, drawn.Drawing ?? "");
-            if (!string.IsNullOrEmpty(drawn.History)) DxfTransferService.ImportBase64(db, drawn.History);
-            TempTiming.Unmute();
-            TempTiming.Lap("lay in the drawing");
+            if (stacked)
+            {
+                OperationGridService.Append(db, drawn.States, drawn.ArtifactId, live, drawn.Drawing,
+                                            drawn.Operation, settings.Direction);
+            }
+            else
+            {
+                TempTiming.Mute();
+                if (live != null) DxfTransferService.ImportFile(db, live);
+                else DxfTransferService.ImportBase64(db, drawn.Drawing ?? "");
+                if (!string.IsNullOrEmpty(drawn.History)) DxfTransferService.ImportBase64(db, drawn.History);
+                TempTiming.Unmute();
+                TempTiming.Lap("lay in the drawing");
+                if (settings.OperationsGrid)
+                    OperationGridService.LayGrid(db, drawn.States, settings.Direction);
+            }
             using (Transaction tr = db.TransactionManager.StartTransaction())
             {
                 PieceGroupService.Rebuild(tr, db);
                 tr.Commit();
             }
             TempTiming.Lap("groups");
-            // Stacked or in a grid, the server sent the drawing where it was
-            // made and every state along its history, laid out here on the
-            // layers each was drawn on - stacked, from the first at the origin,
-            // the drawing moved on after them, and back again when it is sent.
-            Job.Shift = OperationGridService.Shown
-                ? OperationGridService.Lay(doc, drawn.States, settings.Direction,
-                                           byItem: settings.OperationsGrid,
-                                           current: drawn.ArtifactId)
-                : OperationGridService.Placement.None;
         }
         doc.Editor.Regen();
         TempTiming.Lap("regen");

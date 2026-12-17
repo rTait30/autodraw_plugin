@@ -362,9 +362,11 @@ public static class OperationService
 
     /// <summary>
     /// Write the given entities out to a DXF. The same as a submission's
-    /// export, but of a selection rather than the whole of modelspace. Moved
-    /// back by `Job.Shift` on the way, where the job's drawing was laid after
-    /// its history - the drawing on screen is left where it is.
+    /// export, but of a selection rather than the whole of modelspace. A state
+    /// laid in beside others carries its placement mark, which never goes to
+    /// the server; on a loaded job the entity is first moved back by it, so
+    /// the server sees the drawing where it made it. The drawing on screen is
+    /// left where it is.
     /// </summary>
     public static void Export(Database db, ObjectIdCollection ids, string path)
     {
@@ -381,21 +383,20 @@ public static class OperationService
                 }
                 db.WblockCloneObjects(ids, destOwner, new IdMapping(), DuplicateRecordCloning.Replace, false);
 
-                // A loaded job's drawing laid after its history was moved
-                // there, item by item; each goes back where the server made it.
-                if (!Job.Shift.IsZero)
+                using (Transaction tr = dest.TransactionManager.StartTransaction())
                 {
-                    using (Transaction tr = dest.TransactionManager.StartTransaction())
+                    var ms = (BlockTableRecord)tr.GetObject(destOwner, OpenMode.ForRead);
+                    foreach (ObjectId id in ms)
                     {
-                        var ms = (BlockTableRecord)tr.GetObject(destOwner, OpenMode.ForRead);
-                        foreach (ObjectId id in ms)
-                        {
-                            var ent = (Entity)tr.GetObject(id, OpenMode.ForWrite);
-                            Vector3d moved = Job.Shift.Of(ent);
-                            if (!moved.IsZeroLength()) ent.TransformBy(Matrix3d.Displacement(-moved));
-                        }
-                        tr.Commit();
+                        var ent = (Entity)tr.GetObject(id, OpenMode.ForWrite);
+                        if (OperationGridService.PlacedOf(ent) is not { } mark) continue;
+                        if (Job.IsLoaded && !mark.at.IsZeroLength())
+                            ent.TransformBy(Matrix3d.Displacement(-mark.at));
+                        // Naming an application alone removes its data.
+                        ent.XData = new ResultBuffer(new TypedValue((int)DxfCode.ExtendedDataRegAppName,
+                                                                    OperationGridService.PlacedApp));
                     }
+                    tr.Commit();
                 }
             }
             // R2000 or later, so groups survive - see PieceGroupService.

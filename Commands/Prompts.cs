@@ -169,11 +169,35 @@ internal static class Prompts
         return WithoutDecoration(db, candidates);
     }
 
+    /// <summary>
+    /// What to send on a loaded job: a selection, which becomes the job's
+    /// drawing - anything of the job not selected is gone from it - or Enter
+    /// for nothing, the run going on from the job's drawing as the server has
+    /// it. Never the decoration layers. Null when cancelled, or when all that
+    /// was selected is decoration.
+    /// </summary>
+    public static ObjectId[]? SelectForJob(Editor ed, Database db)
+    {
+        PromptSelectionResult picked = ed.GetSelection(new PromptSelectionOptions
+        {
+            MessageForAdding = "\nSelect the drawing to send (it becomes the job's drawing), "
+                               + "or Enter to run from the job's drawing as it is: ",
+        });
+        if (picked.Status == PromptStatus.Error) return Array.Empty<ObjectId>();   // Enter
+        if (picked.Status != PromptStatus.OK) return null;
+        ObjectId[] kept = WithoutDecoration(db, picked.Value.GetObjectIds());
+        if (kept.Length == 0)
+        {
+            SayNothingToSend(ed);
+            return null;
+        }
+        return kept;
+    }
+
     /// <summary>Why a selection sent nothing: all of it was what never goes.</summary>
     public static void SayNothingToSend(Editor ed)
     {
-        ed.WriteMessage("\nNothing selected can be sent: the history pictures and AutoDraw's own "
-                        + "layers never go. Lay in the drawing to go on with first (ADBACK/ADFORWARD).");
+        ed.WriteMessage("\nNothing selected can be sent: AutoDraw's own layers never go.");
     }
 
     public static ObjectId[] WithoutDecoration(Database db, IEnumerable<ObjectId> candidates)
@@ -185,10 +209,7 @@ internal static class Prompts
         {
             foreach (ObjectId id in candidates)
             {
-                // Nor the pictures of earlier states, which are on the layers
-                // they were drawn on: known by what they are, not where.
-                if (tr.GetObject(id, OpenMode.ForRead) is Entity ent && !decoration.Contains(ent.Layer)
-                    && !OperationGridService.IsPicture(ent))
+                if (tr.GetObject(id, OpenMode.ForRead) is Entity ent && !decoration.Contains(ent.Layer))
                     kept.Add(id);
             }
             tr.Commit();

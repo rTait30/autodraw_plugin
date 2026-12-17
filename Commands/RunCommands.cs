@@ -20,8 +20,9 @@ namespace autodraw_plugin.Commands;
 /// with one that stopped for a person.
 ///
 /// Where a run goes depends only on the open job (ADOPEN):
-/// - a job loaded: on the job, its whole drawing sent back, the job answering
-///   what it can, the result kept on its history and laid in whole;
+/// - a job loaded: on the job, from its drawing as the server has it, or from
+///   what is selected, which becomes its drawing; the job answering what it
+///   can, the result kept on its history and laid in after what is there;
 /// - a job attached, or none: on what is selected (Enter for the whole
 ///   drawing), the result replacing exactly that (Layout Replace) or drawn
 ///   beside it (Stack). An attached job answers what it can and has a line
@@ -68,13 +69,14 @@ public class RunCommands
     }
 
     /// <summary>
-    /// Go on with the run that stopped for a person: the drawing as it is now
-    /// goes back, and the recipe runs on from the step after the stop. Each of
-    /// the job's items is selected first, with whatever was added to it while
-    /// stopped - nothing new is given to an item unless it is selected for it.
-    /// On a loaded job the rest of the drawing goes back beside them. Refused
-    /// there, it still waits at the same place, to be changed and gone on with
-    /// again.
+    /// Go on with the run that stopped for a person: the recipe runs on from
+    /// the step after the stop. On a loaded job, what is selected - the
+    /// drawing as the person changed it - goes back as the job's drawing, or
+    /// nothing, to go on from the drawing as the server has it. Otherwise each
+    /// of an attached job's items is selected first, with whatever was added
+    /// to it while stopped - nothing new is given to an item unless it is
+    /// selected for it. Refused there, it still waits at the same place, to
+    /// be changed and gone on with again.
     /// </summary>
     [CommandMethod("ADCONTINUE")]
     public async void Go()
@@ -115,8 +117,7 @@ public class RunCommands
                     ed.WriteMessage($"\nThe run waiting is job {paused.ProjectId}'s: ADOPEN {paused.ProjectId} and Load it first.");
                     return;
                 }
-                await OnJob(doc, paused.ProjectId.Value, paused.Name, paused.Inputs, paused.Next,
-                            select: true);
+                await OnJob(doc, paused.ProjectId.Value, paused.Name, paused.Inputs, paused.Next);
             }
             else
             {
@@ -273,7 +274,7 @@ public class RunCommands
                 if (!replacing)
                 {
                     List<ObjectId> made = Prompts.AllOfModelspace(db).Where(id => !before.Contains(id)).ToList();
-                    OperationGridService.LayBeside(doc, sent, result.States, made,
+                    OperationGridService.LayBeside(db, sent, result.States, made,
                                                    PluginSettings.Current.Direction, result.Caption);
                 }
 
@@ -368,18 +369,20 @@ public class RunCommands
     }
 
     /// <summary>
-    /// Run on the loaded job from step `start`: its whole drawing goes back,
-    /// the job answers what it can and anything else is asked, and the job's
-    /// new drawing replaces this one whole. What ran is kept on its history
-    /// even where the recipe stops part way, held then as `Job.Paused`. Where
-    /// the server asks (`needs_selection`, or always with `select`), each item
-    /// is selected and goes as its own drawing, the rest of the drawing beside.
-    /// With `rerun` (ADRUN Part), nothing is sent: the server goes back to the
-    /// drawing step `start` was last run on and runs from there, as a new
-    /// branch, and the result replaces this drawing.
+    /// Run on the loaded job from step `start`. Nothing is sent unless it is
+    /// selected: Enter runs from the job's drawing as the server has it, and a
+    /// selection goes back as the job's drawing - anything of the job not
+    /// selected is gone from it. With `rerun` (ADRUN Part) nothing is asked or
+    /// sent: the server goes back to the drawing step `start` was last run on
+    /// and runs from there, as a new branch. The job answers what it can and
+    /// anything else is asked; what ran is kept on its history even where the
+    /// recipe stops part way, held then as `Job.Paused`. Where the server asks
+    /// (`needs_selection`), each item is selected and goes as its own drawing,
+    /// the rest of what was sent beside. The result is laid in after what is
+    /// there (JobView.LayIn).
     /// </summary>
     private static async Task OnJob(Document doc, int projectId, string chosen, JObject inputs, int start,
-                                    bool select = false, bool rerun = false)
+                                    bool rerun = false)
     {
         Editor ed = doc.Editor;
         Database db = doc.Database;
@@ -387,24 +390,26 @@ public class RunCommands
         Dictionary<int, string>? itemPaths = null;
         try
         {
-            ObjectId[] everything = Prompts.WithoutDecoration(db, Prompts.AllOfModelspace(db));
-            using (doc.LockDocument())
+            ObjectId[] sent = Array.Empty<ObjectId>();
+            if (!rerun)
             {
-                // An ObjectIdCollection made from an empty array throws - a
-                // job with nothing drawn yet lays in nothing.
-                OperationService.Export(db, everything.Length > 0 ? new ObjectIdCollection(everything)
-                                                                  : new ObjectIdCollection(), path);
+                ObjectId[]? picked = Prompts.SelectForJob(ed, db);
+                if (picked == null) { ed.WriteMessage("\nCancelled."); return; }
+                sent = picked;
             }
+            if (sent.Length > 0)
+                using (doc.LockDocument())
+                {
+                    OperationService.Export(db, new ObjectIdCollection(sent), path);
+                }
+            string from = sent.Length > 0 ? $"{sent.Length} entities selected" : "the job's drawing";
             ed.WriteMessage(start > 1
-                ? $"\nGoing on with {chosen} on job {projectId} from step {start}..."
-                : $"\nRunning {chosen} on job {projectId}...");
+                ? $"\nGoing on with {chosen} on job {projectId} from step {start}, from {from}..."
+                : $"\nRunning {chosen} on job {projectId} from {from}...");
 
-            // Nothing drawn and nothing to have drawn: nothing to send, or the
-            // server keeps the empty drawing as a change made in CAD.
-            string? sending = !rerun && (everything.Length > 0 || Job.CurrentArtifact.HasValue)
-                ? path : null;
             OperationResultDTO result = await OperationService.RunOnProject(
-                projectId, chosen, sending, inputs, Job.CurrentArtifact, start, null, select, rerun);
+                projectId, chosen, sent.Length > 0 ? path : null, inputs, Job.CurrentArtifact, start, null,
+                false, rerun);
             while (true)
             {
                 if (result.Error == "needs_input" && result.Inputs != null)
@@ -424,8 +429,8 @@ public class RunCommands
                     Prompts.SayStep(ed, result);
                     itemPaths = SelectEachItem(doc, result.Items, out ObjectId[] selected);
                     if (itemPaths == null) { ed.WriteMessage("\nCancelled."); return; }
-                    var picked = new HashSet<ObjectId>(selected);
-                    ObjectId[] rest = everything.Where(id => !picked.Contains(id)).ToArray();
+                    var each = new HashSet<ObjectId>(selected);
+                    ObjectId[] rest = sent.Where(id => !each.Contains(id)).ToArray();
                     using (doc.LockDocument())
                     {
                         OperationService.Export(db, rest.Length > 0 ? new ObjectIdCollection(rest)
