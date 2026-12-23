@@ -33,17 +33,21 @@ namespace autodraw_plugin.Commands;
 /// </summary>
 public class RunCommands
 {
-    [CommandMethod("ADRUN")]
+    [CommandMethod("ADRUN", CommandFlags.UsePickSet)]
     public async void Run()
     {
         Document doc = Application.DocumentManager.MdiActiveDocument;
         Editor ed = doc.Editor;
         if (!Prompts.LoggedIn(ed)) return;
+        // What was selected before ADRUN, read before anything is asked. A
+        // free run sends it without asking; on a loaded job it is not used,
+        // since what is sent there becomes the job's whole drawing.
+        ObjectId[]? preselected = Job.IsLoaded ? null : Prompts.Preselected(ed, doc.Database);
         // Every item, unless one is left out at a selection during this run.
         Job.RunSkip = null;
         try
         {
-            Prompts.Choice? chosen = Prompts.ChooseOperation(ed, await OperationService.Catalogue());
+            Prompts.Choice? chosen = await Prompts.ChooseOperation(ed);
             if (chosen == null) { ed.WriteMessage("\nCancelled."); return; }
             // Again repeats the answers, not what the last run left out.
             chosen.Inputs.Remove("skip_items");
@@ -59,7 +63,8 @@ public class RunCommands
                 await OnJob(doc, Job.ProjectId!.Value, chosen.Name, chosen.Inputs, chosen.Start,
                             rerun: part);
             else
-                await Free(doc, chosen.Name, chosen.Inputs, chosen.Start, null);
+                await Free(doc, chosen.Name, chosen.Inputs, chosen.Start, null,
+                           preselected: preselected);
         }
         catch (Exception ex)
         {
@@ -138,14 +143,16 @@ public class RunCommands
     /// <summary>
     /// A free run: what is selected goes up, the result is laid in, and an
     /// attached job is told in its log what ran. With `select`, each of the
-    /// job's items is selected in turn instead, when the server asks.
+    /// job's items is selected in turn instead, when the server asks. With
+    /// `preselected`, that is sent and nothing is asked.
     /// </summary>
     private static async Task Free(Document doc, string name, JObject inputs, int start, JToken? facts,
-                                   bool select = false)
+                                   bool select = false, ObjectId[]? preselected = null)
     {
         Editor ed = doc.Editor;
         Database db = doc.Database;
-        ObjectId[]? sent = select ? Array.Empty<ObjectId>() : Prompts.SelectToSend(ed, db);
+        ObjectId[]? sent = select ? Array.Empty<ObjectId>()
+                         : preselected ?? Prompts.SelectToSend(ed, db);
         if (sent == null) { ed.WriteMessage("\nCancelled."); return; }
 
         string path = Path.Combine(Path.GetTempPath(), $"autodraw_op_{Guid.NewGuid():N}.dxf");
@@ -348,7 +355,7 @@ public class RunCommands
                 return null;
             }
 
-            ObjectId[] kept = Prompts.WithoutDecoration(db, chosen.Value.GetObjectIds());
+            ObjectId[] kept = Prompts.Sendable(ed, db, chosen.Value.GetObjectIds());
             if (kept.Length == 0) { LeaveOut(ed, item.Item, label); continue; }
 
             string path = Path.Combine(Path.GetTempPath(), $"autodraw_item_{Guid.NewGuid():N}.dxf");

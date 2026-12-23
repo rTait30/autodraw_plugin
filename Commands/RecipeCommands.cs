@@ -30,7 +30,7 @@ public class RecipeCommands
         if (!Prompts.LoggedIn(ed)) return;
         try
         {
-            List<OperationDTO> saved = (await OperationService.Catalogue()).Operations
+            List<OperationDTO> saved = (await OperationService.Catalogue(fresh: true)).Operations
                 .Where(listed => listed.Kind == "recipe").ToList();
             foreach (OperationDTO recipe in saved)
                 ed.WriteMessage($"\n  {recipe.Id}: {recipe.Written}"

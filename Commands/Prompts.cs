@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using Autodesk.AutoCAD.DatabaseServices;
 using Autodesk.AutoCAD.EditorInput;
 using Newtonsoft.Json.Linq;
@@ -27,47 +28,120 @@ internal static class Prompts
     public record Choice(string Name, int Start, JObject Inputs);
 
     /// <summary>
-    /// An operation or recipe by its number in the list, or names typed in -
-    /// several separated by commas run in turn, as a recipe saved nowhere,
-    /// each with answers in brackets where it is given any. `Again` is the
-    /// last run with the answers it was given; `Part` a recipe from a step
-    /// picked. Null when cancelled.
+    /// An operation or recipe by name - the start of one is enough where no
+    /// other starts the same way - or by its number in the list (`List`), or
+    /// several names separated by commas, run in turn as a recipe saved
+    /// nowhere, each with answers in brackets where it is given any. `Again`
+    /// is the last run with the answers it was given; `Part` a recipe from a
+    /// step picked. Asked before anything is fetched: the list is the
+    /// server's, kept for the session, and wanted only for a number, Part or
+    /// a short name. Null when cancelled.
     /// </summary>
-    public static Choice? ChooseOperation(Editor ed, OperationCatalogueDTO catalogue)
+    public static async Task<Choice?> ChooseOperation(Editor ed)
     {
-        var listed = catalogue.Operations;
-        if (listed.Count == 0)
-        {
-            ed.WriteMessage("\nThe server offers no operations.");
-            return null;
-        }
-        for (int i = 0; i < listed.Count; i++)
-            ed.WriteMessage($"\n  {i + 1}. {listed[i].Id}" + (listed[i].Kind == "recipe" ? "  (recipe)" : ""));
-
         string again = Job.Last != null ? $" <{Job.Last.Name}>" : "";
-        PromptResult said = ed.GetString(new PromptStringOptions(
-            $"\nNumber, names separated by commas, or [Again/Part]{again}: ") { AllowSpaces = true });
-        if (said.Status != PromptStatus.OK) return null;
-        string typed = said.StringResult.Trim();
+        while (true)
+        {
+            PromptResult said = ed.GetString(new PromptStringOptions(
+                $"\nName, number, or [Again/Part/List]{again}: ") { AllowSpaces = true });
+            if (said.Status != PromptStatus.OK) return null;
+            string typed = said.StringResult.Trim();
 
-        // Enter, or Again: the last run as it was, answers and all.
-        if (typed.Length == 0 || typed.Equals("a", StringComparison.OrdinalIgnoreCase)
-                              || typed.Equals("again", StringComparison.OrdinalIgnoreCase))
-        {
-            if (Job.Last == null) { ed.WriteMessage("\nNothing has been run yet."); return null; }
-            return new Choice(Job.Last.Name, Job.Last.Start, (JObject)Job.Last.Inputs.DeepClone());
+            // Enter, or Again: the last run as it was, answers and all.
+            if (typed.Length == 0 || Is(typed, "a", "again"))
+            {
+                if (Job.Last == null) { ed.WriteMessage("\nNothing has been run yet."); return null; }
+                return new Choice(Job.Last.Name, Job.Last.Start, (JObject)Job.Last.Inputs.DeepClone());
+            }
+            if (Is(typed, "p", "part"))
+                return ChoosePart(ed, await OperationService.Catalogue());
+            if (Is(typed, "l", "list", "?"))
+            {
+                // Fetched afresh: how to pick up an operation or recipe added
+                // since the list was kept.
+                List<OperationDTO> all = (await OperationService.Catalogue(fresh: true)).Operations;
+                if (all.Count == 0) { ed.WriteMessage("\nThe server offers no operations."); return null; }
+                for (int i = 0; i < all.Count; i++)
+                    ed.WriteMessage($"\n  {i + 1}. {all[i].Id}" + (all[i].Kind == "recipe" ? "  (recipe)" : ""));
+                continue;
+            }
+            if (int.TryParse(typed, out int number))
+            {
+                List<OperationDTO> listed = (await OperationService.Catalogue()).Operations;
+                if (number < 1 || number > listed.Count) { ed.WriteMessage("\nNo such number."); return null; }
+                return new Choice(listed[number - 1].Name, 1, new JObject());
+            }
+            string? named = await Named(ed, typed);
+            if (named != null) return new Choice(named, 1, new JObject());
+            // A short name that fits several: they were listed, asked again.
         }
-        if (typed.Equals("p", StringComparison.OrdinalIgnoreCase)
-            || typed.Equals("part", StringComparison.OrdinalIgnoreCase))
-            return ChoosePart(ed, catalogue);
-        if (int.TryParse(typed, out int number))
+    }
+
+    private static bool Is(string typed, params string[] words) =>
+        words.Any(word => typed.Equals(word, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// The line typed, each step's name written out in full where only its
+    /// start was typed and no other name starts that way. A name not on the
+    /// list kept is looked for on the server's list afresh, and failing that
+    /// goes as typed, for the server to say what it makes of it. Null where a
+    /// start fits several, which are listed.
+    /// </summary>
+    private static async Task<string?> Named(Editor ed, string typed)
+    {
+        List<string> steps = TopLevelSteps(typed);
+        var written = new List<string>();
+        bool fetched = false;
+        foreach (string step in steps)
         {
-            if (number < 1 || number > listed.Count) { ed.WriteMessage("\nNo such number."); return null; }
-            return new Choice(listed[number - 1].Name, 1, new JObject());
+            int open = step.IndexOf('(');
+            string name = (open < 0 ? step : step.Substring(0, open)).Trim();
+            string rest = open < 0 ? "" : step.Substring(open);
+            if (name.Contains('@')) { written.Add(step.Trim()); continue; }
+
+            List<string> fits = Fits(await OperationService.Catalogue(), name);
+            if (fits.Count == 0 && !fetched)
+            {
+                fetched = true;
+                fits = Fits(await OperationService.Catalogue(fresh: true), name);
+            }
+            if (fits.Count > 1)
+            {
+                ed.WriteMessage($"\n{name} could be {string.Join(", ", fits)}.");
+                return null;
+            }
+            written.Add((fits.Count == 1 ? fits[0] : name) + rest);
         }
-        // As typed: the server cuts it into steps, which may carry answers in
-        // brackets with commas of their own.
-        return new Choice(typed, 1, new JObject());
+        return string.Join(", ", written);
+    }
+
+    /// <summary>The names `name` is: itself where it is one, else every name it starts.</summary>
+    private static List<string> Fits(OperationCatalogueDTO catalogue, string name)
+    {
+        List<string> names = catalogue.Operations.Select(o => o.Name).Distinct().ToList();
+        string? exact = names.FirstOrDefault(n => n.Equals(name, StringComparison.OrdinalIgnoreCase));
+        if (exact != null) return new List<string> { exact };
+        return names.Where(n => n.StartsWith(name, StringComparison.OrdinalIgnoreCase)).ToList();
+    }
+
+    /// <summary>A line cut at its commas, but not those inside a step's brackets.</summary>
+    private static List<string> TopLevelSteps(string line)
+    {
+        var steps = new List<string>();
+        int depth = 0, from = 0;
+        for (int i = 0; i < line.Length; i++)
+        {
+            char c = line[i];
+            if (c is '(' or '[' or '{') depth++;
+            else if (c is ')' or ']' or '}') depth = Math.Max(0, depth - 1);
+            else if (c == ',' && depth == 0)
+            {
+                steps.Add(line.Substring(from, i - from));
+                from = i + 1;
+            }
+        }
+        steps.Add(line.Substring(from));
+        return steps.Where(s => s.Trim().Length > 0).ToList();
     }
 
     /// <summary>A recipe from the recipes alone, then the step to start at from its operations as they run.</summary>
@@ -166,7 +240,22 @@ internal static class Prompts
             candidates = AllOfModelspace(db);   // Enter with nothing selected
         else
             return null;
-        return WithoutDecoration(db, candidates);
+        return Sendable(ed, db, candidates);
+    }
+
+    /// <summary>
+    /// What was selected before the command started (its command needs
+    /// `CommandFlags.UsePickSet`), without the decoration layers; null where
+    /// nothing was, or nothing that can be sent. The selection is cleared, so
+    /// it is not left highlighted while the run is asked about.
+    /// </summary>
+    public static ObjectId[]? Preselected(Editor ed, Database db)
+    {
+        PromptSelectionResult implied = ed.SelectImplied();
+        if (implied.Status != PromptStatus.OK || implied.Value == null) return null;
+        ed.SetImpliedSelection(Array.Empty<ObjectId>());
+        ObjectId[] kept = Sendable(ed, db, implied.Value.GetObjectIds());
+        return kept.Length > 0 ? kept : null;
     }
 
     /// <summary>
@@ -185,7 +274,7 @@ internal static class Prompts
         });
         if (picked.Status == PromptStatus.Error) return Array.Empty<ObjectId>();   // Enter
         if (picked.Status != PromptStatus.OK) return null;
-        ObjectId[] kept = WithoutDecoration(db, picked.Value.GetObjectIds());
+        ObjectId[] kept = Sendable(ed, db, picked.Value.GetObjectIds());
         if (kept.Length == 0)
         {
             SayNothingToSend(ed);
@@ -197,7 +286,38 @@ internal static class Prompts
     /// <summary>Why a selection sent nothing: all of it was what never goes.</summary>
     public static void SayNothingToSend(Editor ed)
     {
-        ed.WriteMessage("\nNothing selected can be sent: AutoDraw's own layers never go.");
+        ed.WriteMessage("\nNothing selected can be sent: AutoDraw's own layers never go, "
+                        + "nor anything the server cannot carry.");
+    }
+
+    // The entity types the server reads (`_entity_to_feature` in
+    // autodraw_server's automation/record_dxf.py), by DXF name. It refuses a
+    // drawing holding anything else rather than lose it - Layout Replace
+    // erases all that was sent - so the rest is never sent, and so never erased.
+    private static readonly HashSet<string> Carried = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "LINE", "POINT", "ARC", "CIRCLE", "TEXT", "MTEXT", "LWPOLYLINE", "POLYLINE",
+    };
+
+    /// <summary>
+    /// What of `candidates` goes to the server: not the decoration layers, and
+    /// not what the server cannot carry (blocks, dimensions, hatches ...),
+    /// which stays in the drawing untouched and is said so.
+    /// </summary>
+    public static ObjectId[] Sendable(Editor ed, Database db, IEnumerable<ObjectId> candidates)
+    {
+        var kept = new List<ObjectId>();
+        var left = new SortedDictionary<string, int>();
+        foreach (ObjectId id in WithoutDecoration(db, candidates))
+        {
+            string kind = id.ObjectClass.DxfName;
+            if (Carried.Contains(kind)) kept.Add(id);
+            else left[kind] = left.TryGetValue(kind, out int n) ? n + 1 : 1;
+        }
+        if (left.Count > 0)
+            ed.WriteMessage("\nNot sent, and left as they are - the server cannot carry them: "
+                            + string.Join(", ", left.Select(pair => $"{pair.Value} {pair.Key}")) + ".");
+        return kept.ToArray();
     }
 
     public static ObjectId[] WithoutDecoration(Database db, IEnumerable<ObjectId> candidates)

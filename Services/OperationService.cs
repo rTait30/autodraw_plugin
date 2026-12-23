@@ -18,11 +18,21 @@ namespace autodraw_plugin.Services;
 /// </summary>
 public static class OperationService
 {
-    public static async Task<OperationCatalogueDTO> Catalogue()
+    // The list as last fetched, kept for the AutoCAD session: ADRUN needs it
+    // only for a number, Part or a short name, and the server is not asked
+    // again for every run. Fetched afresh by ADRUN List, by ADRECIPE, after a
+    // recipe is saved, and when a name typed is not on it.
+    private static OperationCatalogueDTO? held;
+
+    public static async Task<OperationCatalogueDTO> Catalogue(bool fresh = false)
     {
+        if (held != null && !fresh) return held;
         HttpResponseMessage response = await ApiService.Get("/operations");
         string body = await response.Content.ReadAsStringAsync();
-        return JsonConvert.DeserializeObject<OperationCatalogueDTO>(body) ?? new();
+        OperationCatalogueDTO listed = JsonConvert.DeserializeObject<OperationCatalogueDTO>(body) ?? new();
+        // A refusal (logged out) is not kept as the list.
+        if (response.IsSuccessStatusCode) held = listed;
+        return listed;
     }
 
     /// <summary>
@@ -213,6 +223,8 @@ public static class OperationService
 
     private static async Task<RecipeSavedDTO> ReadSaved(HttpResponseMessage response)
     {
+        // A recipe saved, or a new version of one, changes the list.
+        held = null;
         string body = await response.Content.ReadAsStringAsync();
         try
         {

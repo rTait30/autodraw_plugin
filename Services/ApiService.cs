@@ -12,8 +12,11 @@ namespace autodraw_plugin.Services
 public static class ApiService
 {
     // The Flask API. Point this at the backend directly - the Vite dev server
-    // only proxies /api while `npm run dev` happens to be running.
-    public static string BaseUrl { get; set; } = "http://localhost:5001/api";
+    // only proxies /api while `npm run dev` happens to be running. 127.0.0.1,
+    // not localhost: localhost tries IPv6 (::1) first, Flask listens on IPv4
+    // only, and Windows takes two seconds to give up on ::1 - on every new
+    // connection, so on nearly every command.
+    public static string BaseUrl { get; set; } = "http://127.0.0.1:5001/api";
 
     private static readonly HttpClient client = new HttpClient();
 
